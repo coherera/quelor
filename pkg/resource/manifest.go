@@ -201,6 +201,9 @@ func (m Manifest) Validate() error {
 	if m.MinCapacity < 1 {
 		return fmt.Errorf("%w: min_capacity must be >= 1", ErrInvalidManifest)
 	}
+	if m.CapacityModel != ModelCircuit && m.MinCapacity > m.Capacity {
+		return fmt.Errorf("%w: min_capacity must not exceed capacity", ErrInvalidManifest)
+	}
 	if m.FailureThreshold < 1 {
 		return fmt.Errorf("%w: failure_threshold must be >= 1", ErrInvalidManifest)
 	}

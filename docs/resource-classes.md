@@ -38,7 +38,7 @@ from files (`resource_files:`).
 | `window` | Duration string. Required above 0 for `gcra` and `window_bucket`. | |
 | `freshness_ttl` | A reading older than this is stale. 0 means never stale. | 0 |
 | `unknown_policy` | What to do when a reading is unknown or stale. | `defer_short` |
-| `min_capacity` | Floor for AIMD shrinking. | 1 |
+| `min_capacity` | Floor for AIMD shrinking. Must not exceed `capacity` for models that use AIMD. The `circuit` model does not use this floor. | 1 |
 | `failure_threshold` | Consecutive failures that open a circuit. | 3 |
 | `open_for` | How long an open circuit stays open before a probe. | 30s |
 
