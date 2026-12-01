@@ -75,6 +75,8 @@ Exit codes are as in "Try it in 2 minutes" above. The Action sets the `verdict` 
 
 ## Stop the agent tool stampede: `quelor mcp`
 
+[Watch the offline demo](examples/mcp-defer-demo/demo.cast) or run `examples/mcp-defer-demo/run.sh` with Python 3 and `quelor` on PATH. Eight calls enter; compare the client replies with the IDs the echo server actually receives.
+
 Wrap any stdio MCP server in `.mcp.json` to put Quelor's embedded admission engine in front of every `tools/call`:
 
 ```json

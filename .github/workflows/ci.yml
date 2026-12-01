@@ -15,6 +15,10 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: go build ./...
+      - name: Check offline MCP admission demo
+        run: |
+          go build -o "$RUNNER_TEMP/quelor" ./cmd/quelor
+          QUELOR_BIN="$RUNNER_TEMP/quelor" examples/mcp-defer-demo/run.sh
       - name: Smoke-test model credit daemon
         shell: bash
         run: |
