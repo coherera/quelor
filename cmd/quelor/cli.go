@@ -94,8 +94,10 @@ func runAdmit(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	var reader admit.ResourceReader
 	if resourceName == admit.ResourceDockerHubPulls {
 		reader = &admit.DockerHubReader{
-			Username: strings.TrimSpace(getenv("DOCKERHUB_USERNAME")),
-			Token:    strings.TrimSpace(getenv("DOCKERHUB_TOKEN")),
+			Username:    strings.TrimSpace(getenv("DOCKERHUB_USERNAME")),
+			Token:       strings.TrimSpace(getenv("DOCKERHUB_TOKEN")),
+			AuthURL:     strings.TrimSpace(getenv("DOCKERHUB_AUTH_URL")),
+			RegistryURL: strings.TrimSpace(getenv("DOCKERHUB_REGISTRY_URL")),
 		}
 	} else {
 		reader = &admit.Client{

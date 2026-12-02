@@ -414,3 +414,97 @@ func TestMCPFlagsAndSeparator(t *testing.T) {
 		}
 	})
 }
+
+func dockerHubEnv(user, token, authURL, registryURL, output string) func(string) string {
+	return func(k string) string {
+		switch k {
+		case "DOCKERHUB_USERNAME":
+			return user
+		case "DOCKERHUB_TOKEN":
+			return token
+		case "DOCKERHUB_AUTH_URL":
+			return authURL
+		case "DOCKERHUB_REGISTRY_URL":
+			return registryURL
+		case "GITHUB_OUTPUT":
+			return output
+		default:
+			return ""
+		}
+	}
+}
+
+func dockerHubServers(t *testing.T, registry http.HandlerFunc) (string, string, func() (string, string)) {
+	t.Helper()
+	var gotUser, gotPass string
+	auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUser, gotPass, _ = r.BasicAuth()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"token":"registry-token"}`))
+	}))
+	t.Cleanup(auth.Close)
+	reg := httptest.NewServer(registry)
+	t.Cleanup(reg.Close)
+	return auth.URL, reg.URL, func() (string, string) { return gotUser, gotPass }
+}
+
+func TestAdmitDockerHubMissingHeaderDegrades(t *testing.T) {
+	authURL, registryURL, _ := dockerHubServers(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "github_output")
+
+	args := []string{"admit", "--resource", "dockerhub_pulls", "--need", "50"}
+	env := dockerHubEnv("", "", authURL, registryURL, outPath)
+	code, stdout, stderr := execCLI(t, args, "", env)
+
+	if code != 43 {
+		t.Fatalf("exit %d, want 43; stdout %q stderr %q", code, stdout, stderr)
+	}
+	wantLine := "degraded dockerhub_pulls need=50 remaining=0 reset="
+	if strings.TrimSpace(stdout) != wantLine {
+		t.Fatalf("stdout %q, want %q", strings.TrimSpace(stdout), wantLine)
+	}
+	body, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "verdict=degraded\nremaining=\n" {
+		t.Fatalf("GITHUB_OUTPUT %q", body)
+	}
+}
+
+func TestAdmitDockerHubWiresCredentials(t *testing.T) {
+	const user, token = "dockerhub-user", "dckr_pat_CLI_SECRET"
+	authURL, registryURL, creds := dockerHubServers(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ratelimit-limit", "100;w=21600")
+		w.Header().Set("ratelimit-remaining", "90;w=21600")
+		w.WriteHeader(http.StatusOK)
+	})
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "github_output")
+
+	args := []string{"admit", "--resource", "dockerhub_pulls", "--need", "50"}
+	env := dockerHubEnv(user, token, authURL, registryURL, outPath)
+	code, stdout, stderr := execCLI(t, args, "", env)
+
+	if code != 0 {
+		t.Fatalf("exit %d, want 0; stdout %q stderr %q", code, stdout, stderr)
+	}
+	gotUser, gotPass := creds()
+	if gotUser != user || gotPass != token {
+		t.Fatalf("token request basic auth = %q/%q", gotUser, gotPass)
+	}
+	wantLine := "admit dockerhub_pulls need=50 remaining=90 reset="
+	if strings.TrimSpace(stdout) != wantLine {
+		t.Fatalf("stdout %q, want %q", strings.TrimSpace(stdout), wantLine)
+	}
+	body, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stdout+stderr+string(body), token) {
+		t.Fatal("docker hub token leaked")
+	}
+}
