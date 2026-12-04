@@ -30,6 +30,7 @@ const usageText = `usage: quelor <command> [flags]
 
 commands:
   admit --resource <github_api|github_search|github_graphql|github_code_search> --need <n> [--optional] [--json] [--api-url <url>]
+  lease <acquire|renew|settle> --url <quelord> --holder <id> ...   (quelor lease --help)
   classify [--exit-code <n>] [--http-status <n>] [--timed-out] [--log-file <path>|-] [--rules <path>]
   mcp [--rate <n>/<dur>] [--max-concurrent <n>] [--call-timeout <dur>] [--coalesce] [--trace <file.jsonl>] -- <server-cmd> [args...]
   replay --trace <file.jsonl> --decider <file.yaml> [--json]
@@ -47,6 +48,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	switch args[0] {
 	case "admit":
 		return runAdmit(args[1:], stdout, stderr, getenv)
+	case "lease":
+		return runLease(args[1:], stdout, stderr, getenv)
 	case "classify":
 		return runClassify(args[1:], stdin, stdout, stderr)
 	case "mcp":

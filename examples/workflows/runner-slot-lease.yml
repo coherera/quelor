@@ -1,0 +1,64 @@
+# Reference workflow: share a small pool of expensive slots (self-hosted GPU
+# runners, a test database, a model-credit window) between many jobs through a
+# quelord daemon. Each job leases before it starts and settles when it ends.
+# Bot PRs (Dependabot, Renovate) ask at maintenance priority, so a human's PR
+# always gets the next free slot first.
+#
+# Needs: a reachable quelord with a `runner_slots` resource (see
+# examples/quelord.yaml), its URL in the QUELOR_URL variable and a holder token
+# in the QUELOR_TOKEN secret.
+name: runner-slot-lease
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  heavy-tests:
+    runs-on: ubuntu-latest
+    env:
+      QUELOR_URL: ${{ vars.QUELOR_URL }}
+      QUELOR_TOKEN: ${{ secrets.QUELOR_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Install quelor
+        # Pin a release tag that includes `quelor lease` once one is published.
+        run: go install github.com/coherera/quelor/cmd/quelor@main
+
+      - name: Lease a slot (wait up to 10 minutes)
+        id: lease
+        env:
+          PRIORITY: ${{ contains(fromJSON('["dependabot[bot]","renovate[bot]"]'), github.actor) && 'maintenance' || 'change' }}
+          UNIT: ${{ github.repository }}/${{ github.run_id }}/${{ github.run_attempt }}
+        run: |
+          set +e
+          quelor lease acquire --holder ci --unit "$UNIT" \
+            --demand runner_slots=1 --priority "$PRIORITY" --wait 10m
+          code=$?
+          set -e
+          # 0 admit, 42 defer/shed, 43 degraded (daemon unreachable), 44 denied.
+          # Only an admit runs the step below; everything else skips it.
+          case "$code" in 0|42|43|44) ;; *) exit "$code" ;; esac
+
+      - name: Heavy tests
+        id: tests
+        if: steps.lease.outputs.verdict == 'admit'
+        run: ./scripts/heavy-tests.sh   # your step
+
+      - name: Settle the lease
+        if: always() && steps.lease.outputs.lease_id != ''
+        env:
+          LEASE_ID: ${{ steps.lease.outputs.lease_id }}
+          OUTCOME: ${{ steps.tests.outcome }}
+        run: |
+          code=0; [ "$OUTCOME" = "success" ] || code=1
+          quelor lease settle --holder ci --lease "$LEASE_ID" --exit-code "$code"
+
+      - name: Note a skipped run
+        if: steps.lease.outputs.verdict != 'admit'
+        run: |
+          echo "Skipped heavy tests: verdict=${{ steps.lease.outputs.verdict }} reason=${{ steps.lease.outputs.reason }}" >> "$GITHUB_STEP_SUMMARY"

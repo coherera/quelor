@@ -1,0 +1,435 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coherera/quelor/pkg/quelor"
+)
+
+// Exit codes for `quelor lease`. 0, 42 and 43 match `quelor admit`, so a CI
+// step can treat both commands the same way. 44 is a definite refusal.
+const (
+	exitLeaseAdmit    = 0
+	exitLeaseDefer    = 42
+	exitLeaseDegraded = 43
+	exitLeaseDenied   = 44
+)
+
+const leaseUsageText = `usage: quelor lease <acquire|renew|settle> [flags]
+
+  acquire --unit <id> --holder <id> --demand <resource>=<n> [--demand ...]
+          [--tenant <id>] [--priority <p>] [--coalesce-key <k>] [--wait <dur>] [--poll <dur>]
+  renew   --lease <id> --holder <id> [--delta <resource>=<n> ...]
+  settle  --lease <id> --holder <id> [--consumed <resource>=<n> ...]
+          [--exit-code <n>] [--http-status <n>] [--timed-out]
+
+common: --url <quelord url> (default $QUELOR_URL)  --json  --timeout <dur>
+token:  $QUELOR_TOKEN is sent as a bearer token. It is never read from a flag.
+
+exit:   0 admit/ok · 42 defer or shed (do not run now) · 43 degraded (could not
+        reach or read the daemon; never treated as admit) · 44 denied · 2 usage
+`
+
+// demandFlag collects repeatable resource=n pairs.
+type demandFlag map[string]int64
+
+func (d demandFlag) String() string {
+	keys := make([]string, 0, len(d))
+	for k := range d {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, d[k]))
+	}
+	return strings.Join(parts, ",")
+}
+
+func (d demandFlag) Set(v string) error {
+	id, n, ok := strings.Cut(v, "=")
+	id = strings.TrimSpace(id)
+	if !ok || id == "" {
+		return fmt.Errorf("want <resource>=<n>, got %q", v)
+	}
+	q, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+	if err != nil || q <= 0 {
+		return fmt.Errorf("quantity for %q must be a positive integer", id)
+	}
+	if _, dup := d[id]; dup {
+		return fmt.Errorf("resource %q given twice", id)
+	}
+	d[id] = q
+	return nil
+}
+
+// leaseResult is what the CLI prints and writes to GITHUB_OUTPUT.
+type leaseResult struct {
+	Op          string           `json:"op"`
+	Verdict     string           `json:"verdict"`
+	Reason      string           `json:"reason,omitempty"`
+	LeaseID     string           `json:"lease_id,omitempty"`
+	ExpiresAt   *time.Time       `json:"expires_at,omitempty"`
+	WakeAt      *time.Time       `json:"wake_at,omitempty"`
+	DecisionRef string           `json:"decision_ref,omitempty"`
+	Class       string           `json:"class,omitempty"`
+	Delta       map[string]int64 `json:"delta,omitempty"`
+	Attempts    int              `json:"attempts,omitempty"`
+	Exit        int              `json:"exit"`
+}
+
+func (r leaseResult) line() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s verdict=%s", r.Op, r.Verdict)
+	if r.LeaseID != "" {
+		fmt.Fprintf(&b, " lease_id=%s", r.LeaseID)
+	}
+	if r.Reason != "" {
+		fmt.Fprintf(&b, " reason=%s", r.Reason)
+	}
+	if r.WakeAt != nil {
+		fmt.Fprintf(&b, " wake_at=%s", r.WakeAt.UTC().Format(time.RFC3339))
+	}
+	if r.Class != "" {
+		fmt.Fprintf(&b, " class=%s", r.Class)
+	}
+	return b.String()
+}
+
+func (r leaseResult) writeGitHubOutput(path string) error {
+	if path == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	kv := [][2]string{
+		{"verdict", r.Verdict},
+		{"reason", r.Reason},
+		{"lease_id", r.LeaseID},
+		{"exit", strconv.Itoa(r.Exit)},
+	}
+	if r.WakeAt != nil {
+		kv = append(kv, [2]string{"wake_at", r.WakeAt.UTC().Format(time.RFC3339)})
+	}
+	if r.Class != "" {
+		kv = append(kv, [2]string{"class", r.Class})
+	}
+	for _, p := range kv {
+		// Values come from the daemon; strip newlines so a value cannot add keys.
+		v := strings.NewReplacer("\n", " ", "\r", " ").Replace(p[1])
+		if _, err := fmt.Fprintf(f, "%s=%s\n", p[0], v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// verdictExit maps an engine verdict to the CLI verdict word and exit code.
+func verdictExit(k quelor.VerdictKind) (string, int) {
+	switch k {
+	case quelor.Admit:
+		return "admit", exitLeaseAdmit
+	case quelor.Defer:
+		return "defer", exitLeaseDefer
+	case quelor.Shed:
+		return "shed", exitLeaseDefer
+	case quelor.Deny:
+		return "deny", exitLeaseDenied
+	}
+	return "degraded", exitLeaseDegraded
+}
+
+type leaseClient struct {
+	base  string
+	token string
+	http  *http.Client
+}
+
+// errDegraded marks every failure that means "no answer from the daemon".
+var errDegraded = errors.New("degraded")
+
+// post sends body and decodes a 200 or 401 verdict body into out. Any other
+// outcome, including an unreachable daemon, is errDegraded.
+func (c *leaseClient) post(ctx context.Context, path string, body, out any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("%w: encode: %v", errDegraded, err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("%w: %v", errDegraded, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "quelor-lease")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errDegraded, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("%w: read: %v", errDegraded, err)
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusUnauthorized {
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(data, &e)
+		if e.Error == "" {
+			e.Error = http.StatusText(resp.StatusCode)
+		}
+		return fmt.Errorf("%w: http %d: %s", errDegraded, resp.StatusCode, e.Error)
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("%w: decode: %v", errDegraded, err)
+	}
+	return nil
+}
+
+func runLease(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, leaseUsageText)
+		return exitUsage
+	}
+	op := args[0]
+	switch op {
+	case "acquire", "renew", "settle":
+	case "-h", "--help", "help":
+		fmt.Fprint(stderr, leaseUsageText)
+		return exitUsage
+	default:
+		fmt.Fprintf(stderr, "lease: unknown subcommand %q\n", op)
+		fmt.Fprint(stderr, leaseUsageText)
+		return exitUsage
+	}
+
+	fs := flag.NewFlagSet("quelor lease "+op, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	url := fs.String("url", "", "quelord base URL (default $QUELOR_URL)")
+	asJSON := fs.Bool("json", false, "print the result as JSON")
+	timeout := fs.Duration("timeout", 10*time.Second, "per-request timeout")
+	holder := fs.String("holder", "", "holder id")
+
+	// acquire
+	unit := fs.String("unit", "", "unit id (acquire)")
+	tenant := fs.String("tenant", "default", "tenant id (acquire)")
+	priority := fs.String("priority", "", "operator-directive|release-critical|change|scheduled|maintenance (acquire)")
+	coalesceKey := fs.String("coalesce-key", "", "coalesce key (acquire)")
+	wait := fs.Duration("wait", 0, "on defer, keep retrying for up to this long (acquire)")
+	poll := fs.Duration("poll", 5*time.Second, "retry interval while waiting when the daemon gives no wake time (acquire)")
+	demands := demandFlag{}
+	fs.Var(demands, "demand", "resource=n, repeatable (acquire)")
+
+	// renew / settle
+	leaseID := fs.String("lease", "", "lease id (renew, settle)")
+	delta := demandFlag{}
+	fs.Var(delta, "delta", "resource=n to reserve next, repeatable (renew)")
+	consumed := demandFlag{}
+	fs.Var(consumed, "consumed", "resource=n actually used, repeatable (settle)")
+	exitCode := fs.Int("exit-code", 0, "the unit's exit code (settle)")
+	httpStatus := fs.Int("http-status", 0, "HTTP status the unit observed (settle)")
+	timedOut := fs.Bool("timed-out", false, "the unit timed out (settle)")
+
+	if err := fs.Parse(args[1:]); err != nil {
+		return exitUsage
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "lease %s: unexpected argument %q\n", op, fs.Arg(0))
+		return exitUsage
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+
+	allowed := map[string][]string{
+		"acquire": {"unit", "tenant", "priority", "coalesce-key", "wait", "poll", "demand"},
+		"renew":   {"lease", "delta"},
+		"settle":  {"lease", "consumed", "exit-code", "http-status", "timed-out"},
+	}
+	common := map[string]bool{"url": true, "json": true, "timeout": true, "holder": true}
+	ok := map[string]bool{}
+	for _, n := range allowed[op] {
+		ok[n] = true
+	}
+	for n := range set {
+		if !common[n] && !ok[n] {
+			fmt.Fprintf(stderr, "lease %s: --%s does not apply to %s\n", op, n, op)
+			return exitUsage
+		}
+	}
+
+	base := strings.TrimRight(strings.TrimSpace(*url), "/")
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(getenv("QUELOR_URL")), "/")
+	}
+	if base == "" {
+		fmt.Fprintf(stderr, "lease %s: --url or $QUELOR_URL is required\n", op)
+		return exitUsage
+	}
+	if strings.TrimSpace(*holder) == "" {
+		fmt.Fprintf(stderr, "lease %s: --holder is required\n", op)
+		return exitUsage
+	}
+	if *timeout <= 0 {
+		fmt.Fprintf(stderr, "lease %s: --timeout must be > 0\n", op)
+		return exitUsage
+	}
+	c := &leaseClient{
+		base:  base,
+		token: strings.TrimSpace(getenv("QUELOR_TOKEN")),
+		http:  &http.Client{Timeout: *timeout},
+	}
+
+	var res leaseResult
+	switch op {
+	case "acquire":
+		if strings.TrimSpace(*unit) == "" || len(demands) == 0 {
+			fmt.Fprintln(stderr, "lease acquire: --unit and at least one --demand are required")
+			return exitUsage
+		}
+		if *wait < 0 || *poll <= 0 {
+			fmt.Fprintln(stderr, "lease acquire: --wait must be >= 0 and --poll > 0")
+			return exitUsage
+		}
+		p := quelor.Priority(strings.TrimSpace(*priority))
+		switch p {
+		case "", quelor.PriorityOperatorDirective, quelor.PriorityReleaseCritical,
+			quelor.PriorityChange, quelor.PriorityScheduled, quelor.PriorityMaintenance:
+		default:
+			fmt.Fprintf(stderr, "lease acquire: unknown priority %q\n", p)
+			return exitUsage
+		}
+		env := quelor.Envelope{
+			UnitID:      strings.TrimSpace(*unit),
+			TenantID:    strings.TrimSpace(*tenant),
+			HolderID:    strings.TrimSpace(*holder),
+			Demands:     map[string]int64(demands),
+			CoalesceKey: strings.TrimSpace(*coalesceKey),
+			Priority:    p,
+		}
+		res = acquireWithWait(c, env, *wait, *poll, time.Now, sleepCtx)
+	case "renew":
+		if strings.TrimSpace(*leaseID) == "" {
+			fmt.Fprintln(stderr, "lease renew: --lease is required")
+			return exitUsage
+		}
+		req := quelor.RenewRequest{LeaseID: strings.TrimSpace(*leaseID), HolderID: strings.TrimSpace(*holder)}
+		if len(delta) > 0 {
+			req.Delta = map[string]int64(delta)
+		}
+		var out quelor.RenewResult
+		res = leaseResult{Op: "renew"}
+		if err := c.post(context.Background(), "/v1/lease/renew", req, &out); err != nil {
+			res.Verdict, res.Reason, res.Exit = "degraded", err.Error(), exitLeaseDegraded
+		} else {
+			res.Verdict, res.Exit = verdictExit(out.Verdict.Kind)
+			res.Reason, res.WakeAt, res.DecisionRef = out.Verdict.Reason, out.Verdict.WakeAt, out.DecisionRef
+			res.LeaseID = req.LeaseID
+			if out.Lease != nil {
+				res.ExpiresAt = &out.Lease.ExpiresAt
+			}
+		}
+	case "settle":
+		if strings.TrimSpace(*leaseID) == "" {
+			fmt.Fprintln(stderr, "lease settle: --lease is required")
+			return exitUsage
+		}
+		req := quelor.SettleRequest{LeaseID: strings.TrimSpace(*leaseID), HolderID: strings.TrimSpace(*holder)}
+		if len(consumed) > 0 {
+			req.Consumed = map[string]int64(consumed)
+		}
+		if set["exit-code"] || set["http-status"] || set["timed-out"] {
+			req.Outcome = &quelor.ExecutionOutcome{ExitCode: *exitCode, HTTPStatus: *httpStatus, TimedOut: *timedOut}
+		}
+		var out quelor.SettleResult
+		res = leaseResult{Op: "settle", LeaseID: req.LeaseID}
+		if err := c.post(context.Background(), "/v1/lease/settle", req, &out); err != nil {
+			res.Verdict, res.Reason, res.Exit = "degraded", err.Error(), exitLeaseDegraded
+		} else {
+			res.Verdict, res.Exit = "settled", exitLeaseAdmit
+			res.Class, res.Delta = string(out.Class), out.Delta
+			if out.Duplicate {
+				res.Reason = "duplicate"
+			}
+		}
+	}
+
+	if werr := res.writeGitHubOutput(getenv("GITHUB_OUTPUT")); werr != nil {
+		fmt.Fprintf(stderr, "lease %s: write GITHUB_OUTPUT: %v\n", op, werr)
+		return exitIO
+	}
+	if *asJSON {
+		if err := json.NewEncoder(stdout).Encode(res); err != nil {
+			fmt.Fprintf(stderr, "lease %s: %v\n", op, err)
+			return exitIO
+		}
+	} else if _, err := fmt.Fprintln(stdout, res.line()); err != nil {
+		fmt.Fprintf(stderr, "lease %s: %v\n", op, err)
+		return exitIO
+	}
+	return res.Exit
+}
+
+func sleepCtx(d time.Duration) { time.Sleep(d) }
+
+// acquireWithWait asks once, and on DEFER keeps asking until admitted, refused
+// or out of time. A degraded answer is never retried into an admit: it ends the
+// wait at once, so a dead daemon cannot hold a CI job for the whole window.
+func acquireWithWait(c *leaseClient, env quelor.Envelope, wait, poll time.Duration, now func() time.Time, sleep func(time.Duration)) leaseResult {
+	deadline := now().Add(wait)
+	attempts := 0
+	for {
+		attempts++
+		var out quelor.AcquireResult
+		res := leaseResult{Op: "acquire", Attempts: attempts}
+		if err := c.post(context.Background(), "/v1/lease/acquire", quelor.AcquireRequest{Envelope: env}, &out); err != nil {
+			res.Verdict, res.Reason, res.Exit = "degraded", err.Error(), exitLeaseDegraded
+			return res
+		}
+		res.Verdict, res.Exit = verdictExit(out.Verdict.Kind)
+		res.Reason, res.WakeAt, res.DecisionRef = out.Verdict.Reason, out.Verdict.WakeAt, out.DecisionRef
+		if out.Lease != nil {
+			res.LeaseID = out.Lease.ID
+			res.ExpiresAt = &out.Lease.ExpiresAt
+		}
+		if out.Verdict.Kind == quelor.Admit && res.LeaseID == "" {
+			// An admit with no lease cannot be settled; report it, never run on it.
+			res.Verdict, res.Reason, res.Exit = "degraded", "admit-without-lease", exitLeaseDegraded
+			return res
+		}
+		if out.Verdict.Kind != quelor.Defer {
+			return res
+		}
+		left := deadline.Sub(now())
+		if left <= 0 {
+			return res
+		}
+		step := poll
+		if out.Verdict.WakeAt != nil {
+			if d := out.Verdict.WakeAt.Sub(now()); d > 0 {
+				step = d
+			}
+		}
+		if step > left {
+			step = left
+		}
+		sleep(step)
+	}
+}
