@@ -40,3 +40,19 @@ if PR_AUTHOR='external-contributor' bash "$check_dco" "$base" HEAD; then
   echo 'A contributor PR bypassed the DCO check with a bot author' >&2
   exit 1
 fi
+
+git checkout -q --detach "$base"
+git commit -q --allow-empty -m 'Unsigned human commit'
+if PR_AUTHOR='dependabot[bot]' bash "$check_dco" "$base" HEAD; then
+  echo 'A Dependabot PR bypassed the DCO check with a non-bot author' >&2
+  exit 1
+fi
+
+unknown=0000000000000000000000000000000000000000
+for range in "$unknown $signed" "$base $unknown"; do
+  read -r test_base test_head <<< "$range"
+  if bash "$check_dco" "$test_base" "$test_head"; then
+    echo 'An unknown revision passed the DCO check' >&2
+    exit 1
+  fi
+done
