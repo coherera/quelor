@@ -159,9 +159,9 @@ func TestLeaseUnreachableIsDegraded(t *testing.T) {
 func TestLeaseServerErrorAndGarbageAreDegraded(t *testing.T) {
 	for name, h := range map[string]http.HandlerFunc{
 		"500":     func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) },
-		"garbage": func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("not json")) },
+		"garbage": func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("not json")) },
 		"admit-no-lease": func(w http.ResponseWriter, r *http.Request) {
-			json.NewEncoder(w).Encode(quelor.AcquireResult{Verdict: quelor.Verdict{Kind: quelor.Admit}})
+			_ = json.NewEncoder(w).Encode(quelor.AcquireResult{Verdict: quelor.Verdict{Kind: quelor.Admit}})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
