@@ -1,8 +1,0 @@
-README.md
-pyproject.toml
-src/quelor_client/__init__.py
-src/quelor_client.egg-info/PKG-INFO
-src/quelor_client.egg-info/SOURCES.txt
-src/quelor_client.egg-info/dependency_links.txt
-src/quelor_client.egg-info/top_level.txt
-tests/test_client.py
