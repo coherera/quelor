@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quelor-client"
+version = "0.1.0"
+description = "Client for the quelord lease API: admit agent and CI work before it starts."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+dependencies = []
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development :: Build Tools",
+]
+
+[project.urls]
+Homepage = "https://quelor.dev"
+Source = "https://github.com/coherera/quelor"
+
+[tool.setuptools.packages.find]
+where = ["src"]
