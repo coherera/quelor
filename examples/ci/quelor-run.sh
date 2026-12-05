@@ -22,7 +22,14 @@ HOLDER=${QUELOR_HOLDER:-ci}
 SKIP_EXIT=${QUELOR_SKIP_EXIT:-0}
 
 acq=()
-while [ $# -gt 0 ] && [ "$1" != "--" ]; do acq+=("$1"); shift; done
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+  case "$1" in
+    --holder|--holder=*|-holder|-holder=*)
+      echo "quelor-run.sh: set the holder with QUELOR_HOLDER, not --holder (settle must use the same one)" >&2
+      exit 2 ;;
+  esac
+  acq+=("$1"); shift
+done
 if [ "${1:-}" != "--" ] || [ $# -lt 2 ]; then
   echo "usage: quelor-run.sh <quelor lease acquire flags> -- <command> [args...]" >&2
   exit 2
@@ -32,7 +39,9 @@ shift
 # The plain output is one line: acquire verdict=<v> [lease_id=<id>] [reason=<text>] [wake_at=<t>]
 out=$("$QUELOR_BIN" lease acquire --holder "$HOLDER" "${acq[@]}")
 code=$?
-lease_id=$(printf '%s\n' "$out" | sed -n 's/.* lease_id=\([^ ]*\).*/\1/p')
+# lease_id, when present, always directly follows verdict; anchor on that so a
+# daemon-supplied reason can never be read as a lease id.
+lease_id=$(printf '%s\n' "$out" | sed -n 's/^acquire verdict=[^ ]* lease_id=\([^ ]*\).*/\1/p')
 reason=$(printf '%s\n' "$out" | sed -n 's/.* reason=\(.*\)$/\1/p' | sed 's/ wake_at=.*//')
 
 case "$code" in
@@ -56,10 +65,23 @@ settle() {
   "$QUELOR_BIN" lease settle --holder "$HOLDER" --lease "$lease_id" --exit-code "$1" >&2 \
     || echo "quelor: settle failed; the lease will expire on its own" >&2
 }
-# Settle even when the job is cancelled.
-trap 'settle 130; exit 130' INT TERM
+# Run the command in the background and wait, so a cancellation reaches this
+# script at once: forward it to the command, then settle with 128+signal.
+child=
+on_signal() {
+  local sig=$1 code=$2
+  trap - INT TERM
+  [ -n "$child" ] && kill -s "$sig" "$child" 2>/dev/null
+  [ -n "$child" ] && wait "$child" 2>/dev/null
+  settle "$code"
+  exit "$code"
+}
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
 
-"$@"
+"$@" &
+child=$!
+wait "$child"
 status=$?
 trap - INT TERM
 settle "$status"
