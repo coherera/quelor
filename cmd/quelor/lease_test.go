@@ -230,3 +230,26 @@ func TestLeaseUsageErrors(t *testing.T) {
 		}
 	}
 }
+
+// A settle the daemon did not accept (wrong token, empty body) must not read
+// as settled.
+func TestLeaseSettleRejectedIsDegraded(t *testing.T) {
+	srv := quelordServer(t, oneSlot+"holder_tokens:\n  ci: s3cret\n")
+	good := envURL(srv.URL, map[string]string{"QUELOR_TOKEN": "s3cret"})
+	code, out, _ := execCLI(t, []string{"lease", "acquire", "--unit", "u", "--holder", "ci", "--demand", "runner_slots=1", "--json"}, "", good)
+	if code != 0 {
+		t.Fatalf("acquire %d %s", code, out)
+	}
+	id := decodeLease(t, out).LeaseID
+	bad := envURL(srv.URL, map[string]string{"QUELOR_TOKEN": "wrong"})
+	code, out, _ = execCLI(t, []string{"lease", "settle", "--lease", id, "--holder", "ci", "--exit-code", "0"}, "", bad)
+	if code != exitLeaseDegraded || strings.Contains(out, "verdict=settled") {
+		t.Fatalf("bad-token settle: exit %d out %s", code, out)
+	}
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("{}")) }))
+	defer empty.Close()
+	code, out, _ = execCLI(t, []string{"lease", "settle", "--url", empty.URL, "--lease", id, "--holder", "ci"}, "", nil)
+	if code != exitLeaseDegraded {
+		t.Fatalf("empty settle body: exit %d out %s", code, out)
+	}
+}

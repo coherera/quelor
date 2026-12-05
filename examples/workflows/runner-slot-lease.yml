@@ -60,5 +60,9 @@ jobs:
 
       - name: Note a skipped run
         if: steps.lease.outputs.verdict != 'admit'
+        env:
+          # Through env, never inline: the reason text comes from the daemon.
+          VERDICT: ${{ steps.lease.outputs.verdict }}
+          REASON: ${{ steps.lease.outputs.reason }}
         run: |
-          echo "Skipped heavy tests: verdict=${{ steps.lease.outputs.verdict }} reason=${{ steps.lease.outputs.reason }}" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Skipped heavy tests: verdict=%s reason=%s\n' "$VERDICT" "$REASON" >> "$GITHUB_STEP_SUMMARY"

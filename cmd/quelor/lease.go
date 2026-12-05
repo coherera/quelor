@@ -362,6 +362,10 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		res = leaseResult{Op: "settle", LeaseID: req.LeaseID}
 		if err := c.post(context.Background(), "/v1/lease/settle", req, &out); err != nil {
 			res.Verdict, res.Reason, res.Exit = "degraded", err.Error(), exitLeaseDegraded
+		} else if out.LeaseID == "" {
+			// A 401 error body or an empty reply decodes without error but
+			// settles nothing; never report it as settled.
+			res.Verdict, res.Reason, res.Exit = "degraded", "settle-not-acknowledged", exitLeaseDegraded
 		} else {
 			res.Verdict, res.Exit = "settled", exitLeaseAdmit
 			res.Class, res.Delta = string(out.Class), out.Delta
