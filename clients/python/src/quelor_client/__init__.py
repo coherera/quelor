@@ -24,6 +24,7 @@ pass ``token=``.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -130,10 +131,10 @@ class Lease:
     def __exit__(self, exc_type, exc, tb) -> None:
         if self.settled:
             return
-        # A failure to settle must not hide the work's own exception.
+        # A failure to settle must never replace the work's own exception.
         try:
             self.settle(exit_code=0 if exc_type is None else 1)
-        except QuelorError:
+        except Exception:
             if exc_type is None:
                 raise
 
@@ -179,7 +180,7 @@ class Client:
                 except Exception:
                     pass
                 raise Degraded(f"http {e.code}: {msg or e.reason}") from None
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             raise Degraded(f"unreachable: {e}") from None
         try:
             out = json.loads(raw)
@@ -310,5 +311,5 @@ class Client:
                 pass
         except urllib.error.HTTPError as e:
             raise Degraded(f"http {e.code}") from None
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             raise Degraded(f"unreachable: {e}") from None

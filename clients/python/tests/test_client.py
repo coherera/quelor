@@ -98,6 +98,15 @@ class UnitTests(unittest.TestCase):
                     raise RuntimeError("boom")
             self.assertEqual(d.seen[1][1]["outcome"], {"exit_code": 1})
 
+    def test_bad_consumed_never_hides_the_work_error(self):
+        with FakeDaemon() as d:
+            d.reply("/v1/lease/acquire", 200, ADMIT)
+            c = Client(d.url, holder="agent")
+            with self.assertRaises(RuntimeError):
+                with c.lease("u", {"slots": 1}) as lease:
+                    lease.consumed = {"slots": "lots"}   # settle will fail on int()
+                    raise RuntimeError("work failed")
+
     def test_defer_raises_with_wake(self):
         with FakeDaemon() as d:
             defer = json.loads(json.dumps(DEFER))
