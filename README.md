@@ -155,6 +155,8 @@ Hosted multi-tenant cells from ARAMAI. Nothing in this repository depends on the
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions are accepted under the Developer Certificate of Origin (`git commit -s`). Security reports: [SECURITY.md](SECURITY.md). Governance: [GOVERNANCE.md](GOVERNANCE.md). Trademarks: [TRADEMARKS.md](TRADEMARKS.md). Starter work: [docs/good-first-issues.md](docs/good-first-issues.md).
 
+**Bring Quelor to your stack.** GitLab CI, Buildkite, CircleCI, Jenkins, Kubernetes, LiteLLM, a TypeScript client, LangGraph and agent-SDK examples are all open and labelled [`integration`](https://github.com/coherera/quelor/labels/integration). Most are small. Start with [docs/integrations.md](docs/integrations.md) and [docs/adding-an-adapter.md](docs/adding-an-adapter.md).
+
 ---
 
 Quelor is built and maintained by [ARAMAI](https://aramai.net). Apache-2.0.

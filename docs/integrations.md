@@ -1,0 +1,87 @@
+# Integrations
+
+Quelor decides whether work should start, given the resources it needs. The
+decision is the same wherever the work runs: a CI job, an agent session, a batch
+Job on a cluster, a tool call. This page lists every way in, what exists today
+and what is open for contributors.
+
+Two ways to ask:
+
+- **No daemon.** `quelor admit` checks one live GitHub rate-limit reading;
+  `quelor mcp` admits each MCP tool call in-process. Nothing to run.
+- **With `quelord`.** One daemon holds many resources (runner slots, model credit
+  windows, dollar budgets, dependency circuits) and arbitrates between many
+  holders, with priority, waiting and coalescing. Clients lease before the work,
+  renew for long work, and settle when it ends.
+
+Every client follows one contract: **admit** runs the work; **defer** or **shed**
+means not now; **deny** is a definite refusal (bad token, unknown resource);
+anything that is not an answer from the daemon is **degraded**, and degraded is
+never treated as admit.
+
+## Status
+
+| Where the work runs | How | Status |
+|---|---|---|
+| GitHub Actions, rate limits | [`coherera/quelor@v0`](../action.yml) (`admit`) | shipped |
+| GitHub Actions, shared slots and budgets | `quelor lease` in a step: [example](../examples/workflows/runner-slot-lease.yml) | in review (#98); Action inputs #100 |
+| MCP tool calls (any agent client) | [`quelor mcp`](mcp.md) | shipped |
+| Any shell or CI system | [`quelor lease`](../README.md#run-the-daemon), [`examples/ci/quelor-run.sh`](../examples/ci/quelor-run.sh) | in review (#98) |
+| GitLab CI | recipe below; component #101 | recipe here, **open** |
+| Buildkite | recipe below; plugin #102 | recipe here, **open** |
+| CircleCI | orb #103 | **open** |
+| Jenkins | recipe below; shared library #104 | recipe here, **open** |
+| Woodpecker, Forgejo Actions | #105 | **open** |
+| Kubernetes Jobs | init-container lease #112 | **open** |
+| Python agent code | [`clients/python`](../clients/python) | in review (#99) |
+| TypeScript agent code | #106 | **open** |
+| LiteLLM | #107 | **open** |
+| LangGraph, OpenAI Agents SDK, Claude Agent SDK | examples #108, #109, #110 | **open** |
+| Provider 429 feedback | `observe()`; header helper #111 | **open** |
+| Model-provider quota as a live reading | #93 | **open** |
+| Machine load as a resource | #94 | **open** |
+
+Open items are labelled [`integration`](https://github.com/coherera/quelor/labels/integration).
+Comment on one to claim it. [Adding an adapter](adding-an-adapter.md) explains the shape every
+integration shares.
+
+## Recipes for any CI system
+
+`examples/ci/quelor-run.sh` leases, runs a command, and settles with the command's exit
+code. If Quelor says not now, or cannot answer, the command does not run and the script
+exits `$QUELOR_SKIP_EXIT` (default `0`, so the job stays green). It exits `44` on a deny.
+
+Set `QUELOR_URL`, and `QUELOR_TOKEN` if your `quelord` uses holder tokens, as masked CI
+variables.
+
+**GitLab CI**
+
+```yaml
+heavy-tests:
+  script:
+    - go install github.com/coherera/quelor/cmd/quelor@main   # pin a release once lease ships
+    - ./examples/ci/quelor-run.sh --unit "$CI_PROJECT_PATH/$CI_JOB_ID"
+        --demand runner_slots=1 --wait 10m -- make heavy-test
+```
+
+**Buildkite**
+
+```yaml
+steps:
+  - label: heavy tests
+    command: ./examples/ci/quelor-run.sh --unit "$BUILDKITE_PIPELINE_SLUG/$BUILDKITE_JOB_ID" --demand runner_slots=1 --wait 10m -- make heavy-test
+```
+
+**Jenkins (declarative)**
+
+```groovy
+stage('Heavy tests') {
+  steps {
+    sh './examples/ci/quelor-run.sh --unit "$JOB_NAME/$BUILD_NUMBER" --demand runner_slots=1 --wait 10m -- make heavy-test'
+  }
+}
+```
+
+Use `--priority maintenance` for bot-driven builds so a person's build gets the next free
+slot first, and a stable `--unit` per job so a retried step replays its lease instead of
+taking a second one.
