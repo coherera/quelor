@@ -1,0 +1,21 @@
+steps:
+  - name: heavy-tests
+    image: golang:1.26-bookworm
+    environment:
+      QUELOR_URL: http://quelord:8080
+      QUELOR_HOLDER: woodpecker
+      QUELOR_SKIP_EXIT: "43"
+    commands:
+      - export GOBIN=/tmp/quelor-bin
+      - go install github.com/coherera/quelor/cmd/quelor@1f00c0e918e5a8644682df49c1e93852d7df834b
+      - curl --fail --silent --show-error --location https://raw.githubusercontent.com/coherera/quelor/7779bd901cfef3ef890a05e3cab75b9c320cdc3d/examples/ci/quelor-run.sh --output /tmp/quelor-run.sh
+      # Services start concurrently; poll readiness instead of a fixed sleep.
+      - for i in $(seq 1 60); do curl --fail --silent "$QUELOR_URL/healthz" && break; sleep 1; done
+      - >-
+        QUELOR_BIN=/tmp/quelor-bin/quelor bash /tmp/quelor-run.sh
+        --unit "$CI_REPO/$CI_PIPELINE_NUMBER/$CI_STEP_NAME"
+        --demand runner_slots=1 --wait 30s --priority change --
+        bash -c 'echo "admit: protected work started"; printf "hello from Woodpecker\n"'
+services:
+  - name: quelord
+    image: quelor-ci-demo:local

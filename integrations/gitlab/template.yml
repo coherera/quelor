@@ -1,0 +1,35 @@
+spec:
+  inputs:
+    demand:
+      default: runner_slots=1
+      description: Resource and quantity (resource=n)
+    wait:
+      default: 10m
+      description: Maximum time to wait for admission (Go duration)
+    priority:
+      default: change
+      options: [operator-directive, release-critical, change, scheduled, maintenance]
+---
+.quelor:
+  image: golang:1.26-bookworm
+  variables:
+    QUELOR_DEMAND: $[[ inputs.demand ]]
+    QUELOR_WAIT: $[[ inputs.wait ]]
+    QUELOR_PRIORITY: $[[ inputs.priority ]]
+    # A job whose command never ran must not silently pass.
+    QUELOR_SKIP_EXIT: "43"
+    QUELOR_COMMAND: make test
+  before_script:
+    - export GOBIN="$CI_PROJECT_DIR/.quelor/bin"
+    # #98 has not shipped in a release yet. Pin its reviewed source, not main.
+    - go install github.com/coherera/quelor/cmd/quelor@1f00c0e918e5a8644682df49c1e93852d7df834b
+    # Cancellation-safe wrapper from #113, also pinned until it ships.
+    - curl --fail --silent --show-error --location https://raw.githubusercontent.com/coherera/quelor/7779bd901cfef3ef890a05e3cab75b9c320cdc3d/examples/ci/quelor-run.sh --output "$GOBIN/quelor-run.sh"
+  script:
+    - >-
+      QUELOR_BIN="$CI_PROJECT_DIR/.quelor/bin/quelor"
+      QUELOR_HOLDER="gitlab/$CI_PROJECT_PATH"
+      bash "$CI_PROJECT_DIR/.quelor/bin/quelor-run.sh"
+      --unit "$CI_PROJECT_PATH/$CI_PIPELINE_ID/$CI_JOB_ID"
+      --demand "$QUELOR_DEMAND" --wait "$QUELOR_WAIT"
+      --priority "$QUELOR_PRIORITY" -- bash -c "$QUELOR_COMMAND"

@@ -1,0 +1,29 @@
+name: Quelor runner slot
+on: [push, workflow_dispatch]
+jobs:
+  heavy-tests:
+    runs-on: docker
+    container:
+      image: golang:1.26-bookworm
+    services:
+      quelord:
+        image: quelor-ci-demo:local
+    env:
+      QUELOR_URL: http://quelord:8080
+      QUELOR_HOLDER: forgejo
+      QUELOR_SKIP_EXIT: "43"
+      QUELOR_UNIT: ${{ github.repository }}/${{ github.run_id }}/${{ github.job }}
+    steps:
+      - name: Install pinned lease client and wrapper
+        run: |
+          GOBIN=/tmp/quelor-bin go install github.com/coherera/quelor/cmd/quelor@1f00c0e918e5a8644682df49c1e93852d7df834b
+          curl --fail --silent --show-error --location https://raw.githubusercontent.com/coherera/quelor/7779bd901cfef3ef890a05e3cab75b9c320cdc3d/examples/ci/quelor-run.sh --output /tmp/quelor-run.sh
+      - name: Run admitted work and settle
+        run: |
+          for i in $(seq 1 60); do
+            curl --fail --silent "$QUELOR_URL/healthz" && break
+            sleep 1
+          done
+          QUELOR_BIN=/tmp/quelor-bin/quelor bash /tmp/quelor-run.sh \
+            --unit "$QUELOR_UNIT" --demand runner_slots=1 --wait 30s \
+            --priority change -- bash -c 'echo "admit: protected work started"; printf "hello from Forgejo\n"'

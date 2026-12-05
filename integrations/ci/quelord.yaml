@@ -1,0 +1,6 @@
+# Disposable, job-local fixture. Do not expose this unauthenticated demo publicly.
+listen: 0.0.0.0:8080
+resources:
+  - id: runner_slots
+    capacity_model: lease
+    capacity: 1
