@@ -434,13 +434,18 @@ func dockerHubEnv(user, token, authURL, registryURL, output string) func(string)
 	}
 }
 
-func dockerHubServers(t *testing.T, registry http.HandlerFunc) (string, string, func() (string, string)) {
+func dockerHubServers(t *testing.T, token, registry http.HandlerFunc) (string, string, func() (string, string)) {
 	t.Helper()
 	var gotUser, gotPass string
+	if token == nil {
+		token = func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"registry-token"}`))
+		}
+	}
 	auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUser, gotPass, _ = r.BasicAuth()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"token":"registry-token"}`))
+		token(w, r)
 	}))
 	t.Cleanup(auth.Close)
 	reg := httptest.NewServer(registry)
@@ -448,40 +453,78 @@ func dockerHubServers(t *testing.T, registry http.HandlerFunc) (string, string, 
 	return auth.URL, reg.URL, func() (string, string) { return gotUser, gotPass }
 }
 
-func TestAdmitDockerHubMissingHeaderDegrades(t *testing.T) {
-	authURL, registryURL, _ := dockerHubServers(t, func(w http.ResponseWriter, r *http.Request) {
+func dockerHubRegistry(header map[string]string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		for k, v := range header {
+			w.Header().Set(k, v)
+		}
 		w.WriteHeader(http.StatusOK)
-	})
-	dir := t.TempDir()
-	outPath := filepath.Join(dir, "github_output")
+	}
+}
 
-	args := []string{"admit", "--resource", "dockerhub_pulls", "--need", "50"}
-	env := dockerHubEnv("", "", authURL, registryURL, outPath)
-	code, stdout, stderr := execCLI(t, args, "", env)
+// The verdict matrix that #52 asks for, driven end to end through runAdmit.
+func TestAdmitDockerHubVerdicts(t *testing.T) {
+	enough := dockerHubRegistry(map[string]string{"ratelimit-limit": "100;w=21600", "ratelimit-remaining": "90;w=21600"})
+	short := dockerHubRegistry(map[string]string{"ratelimit-limit": "100;w=21600", "ratelimit-remaining": "10;w=21600"})
+	absent := dockerHubRegistry(nil)
+	refuse := func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }
 
-	if code != 43 {
-		t.Fatalf("exit %d, want 43; stdout %q stderr %q", code, stdout, stderr)
+	cases := []struct {
+		name       string
+		token      http.HandlerFunc
+		registry   http.HandlerFunc
+		optional   bool
+		wantExit   int
+		wantLine   string
+		wantOutput string
+	}{
+		{"enough admits", nil, enough, false, 0,
+			"admit dockerhub_pulls need=50 remaining=90 reset=", "verdict=admit\nremaining=90\n"},
+		{"short defers when optional", nil, short, true, 42,
+			"defer dockerhub_pulls need=50 remaining=10 reset=", "verdict=defer\nremaining=10\n"},
+		{"short degrades when required", nil, short, false, 43,
+			"degraded dockerhub_pulls need=50 remaining=10 reset=", "verdict=degraded\nremaining=10\n"},
+		{"absent header degrades", nil, absent, false, 43,
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n"},
+		{"absent header degrades even when optional", nil, absent, true, 43,
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n"},
+		{"token endpoint failure degrades", refuse, enough, false, 43,
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n"},
+		{"token endpoint failure degrades even when optional", refuse, enough, true, 43,
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n"},
 	}
-	wantLine := "degraded dockerhub_pulls need=50 remaining=0 reset="
-	if strings.TrimSpace(stdout) != wantLine {
-		t.Fatalf("stdout %q, want %q", strings.TrimSpace(stdout), wantLine)
-	}
-	body, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(body) != "verdict=degraded\nremaining=\n" {
-		t.Fatalf("GITHUB_OUTPUT %q", body)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			authURL, registryURL, _ := dockerHubServers(t, tc.token, tc.registry)
+			outPath := filepath.Join(t.TempDir(), "github_output")
+			args := []string{"admit", "--resource", "dockerhub_pulls", "--need", "50"}
+			if tc.optional {
+				args = append(args, "--optional")
+			}
+			code, stdout, stderr := execCLI(t, args, "", dockerHubEnv("", "", authURL, registryURL, outPath))
+
+			if code != tc.wantExit {
+				t.Fatalf("exit %d, want %d; stdout %q stderr %q", code, tc.wantExit, stdout, stderr)
+			}
+			if strings.TrimSpace(stdout) != tc.wantLine {
+				t.Fatalf("stdout %q, want %q", strings.TrimSpace(stdout), tc.wantLine)
+			}
+			body, err := os.ReadFile(outPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != tc.wantOutput {
+				t.Fatalf("GITHUB_OUTPUT %q, want %q", body, tc.wantOutput)
+			}
+		})
 	}
 }
 
 func TestAdmitDockerHubWiresCredentials(t *testing.T) {
 	const user, token = "dockerhub-user", "dckr_pat_CLI_SECRET"
-	authURL, registryURL, creds := dockerHubServers(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("ratelimit-limit", "100;w=21600")
-		w.Header().Set("ratelimit-remaining", "90;w=21600")
-		w.WriteHeader(http.StatusOK)
-	})
+	authURL, registryURL, creds := dockerHubServers(t, nil, dockerHubRegistry(
+		map[string]string{"ratelimit-limit": "100;w=21600", "ratelimit-remaining": "90;w=21600"}))
 	dir := t.TempDir()
 	outPath := filepath.Join(dir, "github_output")
 
