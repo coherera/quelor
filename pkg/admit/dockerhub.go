@@ -124,25 +124,48 @@ func (c *DockerHubReader) Read(ctx context.Context, resource string) (Reading, e
 		return out, errors.New("dockerhub registry request failed")
 	}
 	defer registryResp.Body.Close()
-	if registryResp.StatusCode < http.StatusOK || registryResp.StatusCode >= http.StatusMultipleChoices {
-		return out, fmt.Errorf("dockerhub rate-limit request: http %d", registryResp.StatusCode)
+	status := registryResp.StatusCode
+	if status == http.StatusTooManyRequests {
+		// Docker Hub refuses the pull once the budget is spent, but the refusal
+		// still reports the counts. A spent budget is a known zero, not an
+		// unknown reading, so an optional demand can defer instead of degrade.
+		limit, remaining, err := dockerHubCounts(registryResp.Header)
+		if err != nil {
+			return out, fmt.Errorf("dockerhub rate-limit request: http %d", status)
+		}
+		out.Limit, out.Remaining = limit, remaining
+		return out, nil
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return out, fmt.Errorf("dockerhub rate-limit request: http %d", status)
 	}
 
-	remainingHeader := strings.TrimSpace(registryResp.Header.Get("ratelimit-remaining"))
-	if remainingHeader == "" {
-		return out, errors.New("dockerhub rate-limit response is missing ratelimit-remaining; reading is unknown")
-	}
-	remaining, err := parseDockerHubLimit(remainingHeader)
+	limit, remaining, err := dockerHubCounts(registryResp.Header)
 	if err != nil {
-		return out, errors.New("dockerhub rate-limit response has an invalid ratelimit-remaining; reading is unknown")
+		return out, err
 	}
-	out.Remaining = remaining
-	if limitHeader := strings.TrimSpace(registryResp.Header.Get("ratelimit-limit")); limitHeader != "" {
-		if limit, err := parseDockerHubLimit(limitHeader); err == nil {
-			out.Limit = limit
+	out.Limit, out.Remaining = limit, remaining
+	return out, nil
+}
+
+// dockerHubCounts reads the rate-limit headers. A missing or unparsable
+// remaining count is an error: the reading is unknown. An absent or unparsable
+// limit is not, because only the remaining count drives a decision.
+func dockerHubCounts(header http.Header) (limit, remaining int64, err error) {
+	remainingHeader := strings.TrimSpace(header.Get("ratelimit-remaining"))
+	if remainingHeader == "" {
+		return 0, 0, errors.New("dockerhub rate-limit response is missing ratelimit-remaining; reading is unknown")
+	}
+	remaining, err = parseDockerHubLimit(remainingHeader)
+	if err != nil {
+		return 0, 0, errors.New("dockerhub rate-limit response has an invalid ratelimit-remaining; reading is unknown")
+	}
+	if limitHeader := strings.TrimSpace(header.Get("ratelimit-limit")); limitHeader != "" {
+		if parsed, perr := parseDockerHubLimit(limitHeader); perr == nil {
+			limit = parsed
 		}
 	}
-	return out, nil
+	return limit, remaining, nil
 }
 
 func parseDockerHubLimit(value string) (int64, error) {

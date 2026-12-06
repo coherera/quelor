@@ -482,11 +482,17 @@ func dockerHubRegistry(header map[string]string) http.HandlerFunc {
 }
 
 // The verdict matrix that #52 asks for, driven end to end through runAdmit.
+// The verdict matrix that #52 asks for, driven end to end through runAdmit.
 func TestAdmitDockerHubVerdicts(t *testing.T) {
 	enough := dockerHubRegistry(map[string]string{"ratelimit-limit": "100;w=21600", "ratelimit-remaining": "90;w=21600"})
 	short := dockerHubRegistry(map[string]string{"ratelimit-limit": "100;w=21600", "ratelimit-remaining": "10;w=21600"})
 	absent := dockerHubRegistry(nil)
 	refuse := func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }
+	spent := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ratelimit-limit", "100;w=21600")
+		w.Header().Set("ratelimit-remaining", "0;w=21600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}
 
 	cases := []struct {
 		name       string
@@ -496,21 +502,34 @@ func TestAdmitDockerHubVerdicts(t *testing.T) {
 		wantExit   int
 		wantLine   string
 		wantOutput string
+		wantReason string
 	}{
 		{"enough admits", nil, enough, false, 0,
-			"admit dockerhub_pulls need=50 remaining=90 reset=", "verdict=admit\nremaining=90\n"},
+			"admit dockerhub_pulls need=50 remaining=90 reset=", "verdict=admit\nremaining=90\n", ""},
 		{"short defers when optional", nil, short, true, 42,
-			"defer dockerhub_pulls need=50 remaining=10 reset=", "verdict=defer\nremaining=10\n"},
+			"defer dockerhub_pulls need=50 remaining=10 reset=", "verdict=defer\nremaining=10\n",
+			"reset time unavailable"},
 		{"short degrades when required", nil, short, false, 43,
-			"degraded dockerhub_pulls need=50 remaining=10 reset=", "verdict=degraded\nremaining=10\n"},
+			"degraded dockerhub_pulls need=50 remaining=10 reset=", "verdict=degraded\nremaining=10\n",
+			"demand is required"},
+		{"spent budget defers when optional", nil, spent, true, 42,
+			"defer dockerhub_pulls need=50 remaining=0 reset=", "verdict=defer\nremaining=0\n",
+			"reset time unavailable"},
+		{"spent budget degrades when required", nil, spent, false, 43,
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=0\n",
+			"demand is required"},
 		{"absent header degrades", nil, absent, false, 43,
-			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n"},
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n",
+			"missing ratelimit-remaining"},
 		{"absent header degrades even when optional", nil, absent, true, 43,
-			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n"},
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n",
+			"missing ratelimit-remaining"},
 		{"token endpoint failure degrades", refuse, enough, false, 43,
-			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n"},
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n",
+			"token request: http 401"},
 		{"token endpoint failure degrades even when optional", refuse, enough, true, 43,
-			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n"},
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n",
+			"token request: http 401"},
 	}
 
 	for _, tc := range cases {
@@ -535,6 +554,16 @@ func TestAdmitDockerHubVerdicts(t *testing.T) {
 			}
 			if string(body) != tc.wantOutput {
 				t.Fatalf("GITHUB_OUTPUT %q, want %q", body, tc.wantOutput)
+			}
+			if tc.wantExit == 0 {
+				if stderr != "" {
+					t.Fatalf("an admit verdict wrote stderr %q", stderr)
+				}
+				return
+			}
+			// Without this, every cause above prints the same stdout line.
+			if !strings.Contains(stderr, tc.wantReason) {
+				t.Fatalf("stderr %q, want it to name the cause %q", stderr, tc.wantReason)
 			}
 		})
 	}

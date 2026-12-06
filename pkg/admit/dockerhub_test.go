@@ -245,12 +245,25 @@ func dhFailureCases(t *testing.T) []struct {
 			return r
 		}, "registry request failed"},
 
-		{"registry too many requests", func() *DockerHubReader {
+		{"registry refuses without counts", func() *DockerHubReader {
 			return dhReader(t, dhTokenOK("tok"), func(w http.ResponseWriter, req *http.Request) {
-				w.Header().Set("ratelimit-remaining", "0")
 				w.WriteHeader(http.StatusTooManyRequests)
 			})
 		}, "rate-limit request: http 429"},
+
+		{"registry refuses with an unparsable count", func() *DockerHubReader {
+			return dhReader(t, dhTokenOK("tok"), func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("ratelimit-remaining", "none left")
+				w.WriteHeader(http.StatusTooManyRequests)
+			})
+		}, "rate-limit request: http 429"},
+
+		{"registry forbids with counts", func() *DockerHubReader {
+			return dhReader(t, dhTokenOK("tok"), func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("ratelimit-remaining", "0")
+				w.WriteHeader(http.StatusForbidden)
+			})
+		}, "rate-limit request: http 403"},
 
 		{"missing remaining header", func() *DockerHubReader {
 			return dhReader(t, dhTokenOK("tok"), dhRegistryOK(map[string]string{"ratelimit-limit": "100"}))
@@ -335,5 +348,34 @@ func TestParseDockerHubLimit(t *testing.T) {
 				t.Fatalf("got %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// A 429 that still reports the counts is Docker Hub stating the budget is
+// spent. That is a known reading, so an optional demand can defer on it.
+func TestDockerHubReadRefusalWithCountsIsKnown(t *testing.T) {
+	r := dhReader(t, dhTokenOK("tok"), func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("ratelimit-limit", "100;w=21600")
+		w.Header().Set("ratelimit-remaining", "0;w=21600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+
+	got, err := r.Read(context.Background(), ResourceDockerHubPulls)
+	if err != nil {
+		t.Fatalf("429 with counts should be a known reading, got %v", err)
+	}
+	if got.Remaining != 0 || got.Limit != 100 {
+		t.Fatalf("got %+v", got)
+	}
+	if !got.Reset.IsZero() {
+		t.Fatalf("Docker Hub reports no reset, got %s", got.Reset)
+	}
+
+	res := Decide(got, nil, 1, true)
+	if res.Verdict != "defer" || res.Exit != 42 {
+		t.Fatalf("optional demand on a spent budget = %s/%d, want defer/42 (%s)", res.Verdict, res.Exit, res.Reason)
+	}
+	if res := Decide(got, nil, 1, false); res.Verdict != "degraded" || res.Exit != 43 {
+		t.Fatalf("required demand on a spent budget = %s/%d, want degraded/43", res.Verdict, res.Exit)
 	}
 }

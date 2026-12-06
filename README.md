@@ -76,7 +76,9 @@ $ quelor admit --resource dockerhub_pulls --need 1 --optional
 admit dockerhub_pulls need=1 remaining=98 reset=
 ```
 
-The anonymous registry budget is checked by default. To use an authenticated account, set `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; Quelor uses them only to request a short-lived registry token and does not store or print them. Docker Hub does not provide a reset time for this reading, so `reset` stays blank. If the remaining-count header is missing, Quelor treats the reading as unknown and returns `degraded`.
+The anonymous registry budget is checked by default. To use an authenticated account, set `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; Quelor uses them only to request a short-lived registry token and does not store or print them. Docker Hub does not provide a reset time for this reading, so `reset` stays blank. If the remaining-count header is missing, Quelor treats the reading as unknown and returns `degraded`. If Docker Hub refuses the request because the budget is spent, it still reports the count, so that is a known reading of `0` and `--optional` defers on it rather than degrading.
+
+When the verdict is not `admit`, Quelor prints the reason to stderr, so a missing secret is not mistaken for a spent budget.
 
 The GitHub Action also accepts optional `dockerhub-username` and `dockerhub-token` inputs. Pass repository or organization secrets when using them:
 

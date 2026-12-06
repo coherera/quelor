@@ -125,6 +125,11 @@ func runAdmit(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		fmt.Fprintf(stderr, "admit: %v\n", err)
 		return exitIO
 	}
+	// Line() carries no reason, so without this every cause of a non-admit
+	// verdict looks the same in text mode.
+	if result.Exit != exitOK && strings.TrimSpace(result.Reason) != "" {
+		fmt.Fprintf(stderr, "admit: %s\n", result.Reason)
+	}
 	return result.Exit
 }
 
