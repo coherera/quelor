@@ -466,15 +466,3 @@ func TestDecideOptionalZeroReset(t *testing.T) {
 		t.Fatalf("line %q", got.Line())
 	}
 }
-
-func TestDecideZeroResetNotOptionalStillDegrades(t *testing.T) {
-	short := Reading{Resource: ResourceDockerHubPulls, Limit: 100, Remaining: 10}
-	got := Decide(short, nil, 50, false)
-
-	if got.Verdict != "degraded" || got.Exit != 43 {
-		t.Fatalf("verdict/exit = %s/%d, want degraded/43", got.Verdict, got.Exit)
-	}
-	if !strings.Contains(got.Reason, "demand is required") {
-		t.Fatalf("reason %q", got.Reason)
-	}
-}

@@ -38,13 +38,7 @@ func dhReader(t *testing.T, token, registry http.HandlerFunc) *DockerHubReader {
 	return &DockerHubReader{AuthURL: ts.URL, RegistryURL: rs.URL, HTTP: ts.Client()}
 }
 
-func dhDeadURL(t *testing.T) string {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	url := srv.URL
-	srv.Close()
-	return url
-}
+const dhRefusedURL = "http://127.0.0.1:1"
 
 func TestDockerHubReadAnonymous(t *testing.T) {
 	var gotMethod, gotAuth, gotService, gotScope, gotBearer, gotAccept string
@@ -215,7 +209,7 @@ func dhFailureCases(t *testing.T) []struct {
 
 		{"token request fails", func() *DockerHubReader {
 			r := dhReader(t, dhTokenOK("tok"), dhRegistryOK(nil))
-			r.AuthURL = dhDeadURL(t)
+			r.AuthURL = dhRefusedURL
 			return r
 		}, "token request failed"},
 
@@ -247,7 +241,7 @@ func dhFailureCases(t *testing.T) []struct {
 
 		{"registry request fails", func() *DockerHubReader {
 			r := dhReader(t, dhTokenOK("tok"), dhRegistryOK(nil))
-			r.RegistryURL = dhDeadURL(t)
+			r.RegistryURL = dhRefusedURL
 			return r
 		}, "registry request failed"},
 

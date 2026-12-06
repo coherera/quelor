@@ -65,6 +65,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 }
 
+// Tests replace this to point the reader at a local server. The endpoints are
+// deliberately not configurable at runtime: the token travels as Basic auth, so
+// an attacker-set endpoint would be a credential-exfiltration path.
+var newDockerHubReader = func(username, token string) admit.ResourceReader {
+	return &admit.DockerHubReader{Username: username, Token: token}
+}
+
 func runAdmit(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("quelor admit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -93,12 +100,10 @@ func runAdmit(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	resourceName := strings.TrimSpace(*resource)
 	var reader admit.ResourceReader
 	if resourceName == admit.ResourceDockerHubPulls {
-		reader = &admit.DockerHubReader{
-			Username:    strings.TrimSpace(getenv("DOCKERHUB_USERNAME")),
-			Token:       strings.TrimSpace(getenv("DOCKERHUB_TOKEN")),
-			AuthURL:     strings.TrimSpace(getenv("DOCKERHUB_AUTH_URL")),
-			RegistryURL: strings.TrimSpace(getenv("DOCKERHUB_REGISTRY_URL")),
-		}
+		reader = newDockerHubReader(
+			strings.TrimSpace(getenv("DOCKERHUB_USERNAME")),
+			strings.TrimSpace(getenv("DOCKERHUB_TOKEN")),
+		)
 	} else {
 		reader = &admit.Client{
 			BaseURL: base,
