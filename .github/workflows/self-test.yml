@@ -25,10 +25,16 @@ jobs:
           resource: github_api
           need: '5'
           optional: 'true'
-      - name: Verdict is a known value
+      - name: Validate gate outputs
         env:
+          DECISION: ${{ steps.gate.outputs.decision }}
+          RESET: ${{ steps.gate.outputs.reset }}
           VERDICT: ${{ steps.gate.outputs.verdict }}
           REMAINING: ${{ steps.gate.outputs.remaining }}
         run: |
           echo "verdict=$VERDICT remaining=$REMAINING"
           case "$VERDICT" in admit|defer|degraded) ;; *) echo "unexpected verdict" >&2; exit 1;; esac
+          test "$DECISION" = "$VERDICT"
+          if [ "$VERDICT" != degraded ] || [ -n "$RESET" ]; then
+            [[ "$RESET" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
+          fi
