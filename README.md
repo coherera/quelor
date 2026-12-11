@@ -69,7 +69,7 @@ $ GITHUB_TOKEN=$(gh auth token) quelor admit --resource github_api --need 50
 admit github_api need=50 remaining=4950 reset=2026-10-31T15:00:00Z
 ```
 
-Exit codes are as in "Try it in 2 minutes" above. The Action keeps the existing `verdict` and `remaining` outputs. Set `fail-on-defer: 'true'` to fail on `defer` or `degraded`. The Action installs a pinned, checksum-verified release binary.
+Exit codes are as in "Try it in 2 minutes" above. The Action keeps the existing `verdict` and `remaining` outputs. Gate later steps on `steps.gate.outputs.verdict == 'admit'`. Set `fail-on-defer: 'true'` to fail on `defer` or `degraded`.
 
 **Verdict names.** The engine's lease verdicts (`ADMIT`, `DEFER`, `SHED`, `DENY`; [docs/architecture.md](docs/architecture.md)) and the Action/CLI verdicts (`admit`, `defer`, `degraded`) are separate vocabularies, because the CLI does not run the engine. `admit` and `defer` mean what `ADMIT` and `DEFER` mean; `degraded` is a refusal of a required demand or an unknown reading and has no exact engine twin (closest: `DENY`). `SHED` (dropped by coalescing) exists only in the engine.
 

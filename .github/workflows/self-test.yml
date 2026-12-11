@@ -18,6 +18,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/bin" && go build -o "$RUNNER_TEMP/bin/quelor" ./cmd/quelor
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Check offline admission cases
+        run: bash tests/action/admit_test.sh scripts/admit-action.sh
       - name: Use the action itself
         id: gate
         uses: ./
