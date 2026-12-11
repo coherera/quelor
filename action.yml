@@ -29,12 +29,18 @@ inputs:
     required: false
     default: 'false'
 outputs:
+  decision:
+    description: 'Admission decision (an alias of verdict).'
+    value: ${{ steps.admit.outputs.verdict }}
   verdict:
     description: 'admit, defer or degraded.'
     value: ${{ steps.admit.outputs.verdict }}
   remaining:
     description: 'Remaining units reported by the resource (empty when unknown).'
     value: ${{ steps.admit.outputs.remaining }}
+  reset:
+    description: 'UTC RFC 3339 reset time for the primary rate-limit window (empty when unknown).'
+    value: ${{ steps.admit.outputs.reset }}
 runs:
   using: 'composite'
   steps:
@@ -55,15 +61,5 @@ runs:
         Q_NEED: ${{ inputs.need }}
         Q_OPTIONAL: ${{ inputs.optional }}
         Q_FAIL: ${{ inputs.fail-on-defer }}
-      run: |
-        args=(admit --resource "$Q_RESOURCE" --need "$Q_NEED")
-        [ "$Q_OPTIONAL" = "true" ] && args+=(--optional)
-        set +e
-        quelor "${args[@]}"
-        code=$?
-        set -e
-        case "$code" in
-          0)  ;;
-          42|43) if [ "$Q_FAIL" = "true" ]; then exit "$code"; fi ;;
-          *)  exit "$code" ;;
-        esac
+        ACTION_PATH: ${{ github.action_path }}
+      run: bash "$ACTION_PATH/scripts/admit-action.sh"
