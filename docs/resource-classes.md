@@ -108,6 +108,35 @@ that step controls cooperative work, not GitHub's scheduling queue. Controlling
 submission itself requires a caller that acquires before dispatching the job.
 The daemon-free `quelor admit` CLI and Action do not acquire these slot leases.
 
+## GitHub secondary limits
+
+[github-secondary.yaml](../examples/manifests/github-secondary.yaml) defines
+`github_concurrent` (concurrent request slots) and `github_rest_points`
+(a replenishing REST points budget). Load it via `resource_files` in the
+`quelord` config. Before starting a participating REST request, acquire a slot
+and the estimated points in the same lease; settle after it finishes to
+release the slot and account for the points used.
+
+These capacities are example budgets, not GitHub quota readings.
+[GitHub does not expose remaining secondary capacity](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#checking-the-status-of-your-rate-limit)
+in advance. Quelor counts only requests using the same daemon; other requests
+can still count toward GitHub's limits. An `ADMIT` does not guarantee that
+GitHub will accept the request.
+
+For a REST response with HTTP 429 and a `Retry-After` of 5 seconds, the holder
+can send the following JSON to `POST /v1/observe`, using the normal bearer
+token and adding `holder_id` when holder tokens are configured:
+
+```json
+{"resource":"github_rest_points","http_status":429,"retry_after_seconds":5}
+```
+
+The daemon reduces the local effective points budget and defers requests for
+those points during the delay. Any defer time is a local retry hint, not a
+GitHub quota reset. For a 403 that GitHub identifies as throttling, follow
+[GitHub's guidance on when to retry](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
+in the caller; the daemon does not apply a `Retry-After` block for a raw 403.
+
 ## Extending
 
 Resource classes model machine resources only. To add a resource, write a manifest. To
