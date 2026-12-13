@@ -445,3 +445,24 @@ func TestClientReadErrors(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDecideOptionalZeroReset(t *testing.T) {
+	short := Reading{Resource: ResourceDockerHubPulls, Limit: 100, Remaining: 10}
+	got := Decide(short, nil, 50, true)
+
+	if got.Verdict != "defer" || got.Exit != 42 {
+		t.Fatalf("verdict/exit = %s/%d, want defer/42", got.Verdict, got.Exit)
+	}
+	if !strings.Contains(got.Reason, "reset time unavailable") {
+		t.Fatalf("reason %q", got.Reason)
+	}
+	if strings.Contains(got.Reason, "seconds until reset") {
+		t.Fatalf("reason invented a reset: %q", got.Reason)
+	}
+	if !got.Reset.IsZero() || !got.known {
+		t.Fatalf("reset=%v known=%v", got.Reset, got.known)
+	}
+	if got.Line() != wantLine("defer", ResourceDockerHubPulls, 50, 10, time.Time{}) {
+		t.Fatalf("line %q", got.Line())
+	}
+}
