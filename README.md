@@ -143,6 +143,17 @@ quelord -config examples/quelord.yaml
 
 Endpoints: `POST /v1/lease/acquire`, `/v1/lease/renew`, `/v1/lease/settle`, `/v1/observe` (same token as the lease calls), `GET /healthz`, `GET /metrics`. Resource classes are declared as YAML manifests ([docs/resource-classes.md](docs/resource-classes.md)).
 
+Lease from any shell, CI system or agent wrapper with `quelor lease`:
+
+```
+export QUELOR_URL=http://127.0.0.1:8080
+quelor lease acquire --holder ci --unit build-42 --demand runner_slots=1 --wait 10m
+# ... run the work, then:
+quelor lease settle --holder ci --lease <lease_id> --exit-code 0
+```
+
+Exit codes match `quelor admit`: 0 admit, 42 defer or shed, 43 degraded (the daemon could not be reached or read; never an admit), 44 denied. `--wait` retries a deferral until the daemon admits it or the time runs out. The holder token comes from `$QUELOR_TOKEN`, never a flag. [examples/workflows/runner-slot-lease.yml](examples/workflows/runner-slot-lease.yml) shares a pool of slots between GitHub Actions jobs, with bot PRs at `maintenance` priority.
+
 ## Status
 
 `0.x`. Envelope and verdict schemas freeze at `1.0` after a production census. Four independent version lines apply: lease API, envelope schema, trace schema, Decider interface. Pricing for hosted cells is unset; the open engine is complete on its own.
