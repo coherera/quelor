@@ -60,7 +60,7 @@ Quelor admits work against machine resources: API budgets, executor slots, model
   run: ./scripts/chatty-step.sh
 ```
 
-Add it as the first step of a chatty workflow. If the shared token budget is spent or GitHub cannot be read, the step defers with a reason instead of failing, and your checks stay honest. Outputs: `verdict` (`admit`, `defer`, `degraded`) and `remaining`. A full example is in [examples/workflows/chatty-ai-step.yml](examples/workflows/chatty-ai-step.yml).
+Add it as the first step of a chatty workflow. If the shared token budget is spent or GitHub cannot be read, the gate reports `defer` or `degraded` without failing by default. Use `decision` (an alias of `verdict`) to gate work, `remaining` for the reported quota, and `reset` for the primary window's reset time in UTC RFC 3339. Unknown quota and reset values are empty. The quickstart uses `verdict` for compatibility with older Action releases. To use `decision` or `reset`, pin an Action ref that includes those outputs. See the [job-level example](examples/workflows/skip-on-defer.yml) for skipping an API-heavy job and recording the next reset.
 
 The same check runs anywhere, with no daemon:
 
@@ -69,7 +69,7 @@ $ GITHUB_TOKEN=$(gh auth token) quelor admit --resource github_api --need 50
 admit github_api need=50 remaining=4950 reset=2026-10-31T15:00:00Z
 ```
 
-Exit codes are as in "Try it in 2 minutes" above. The Action sets the `verdict` and `remaining` outputs itself and does not fail the job on `defer` or `degraded` unless you set `fail-on-defer: 'true'`; gate later steps on `steps.gate.outputs.verdict`. If no release binary is available the Action falls back to `go install`, which needs Go on the runner.
+Exit codes are as in "Try it in 2 minutes" above. The Action keeps the existing `verdict` and `remaining` outputs. Gate later steps on `steps.gate.outputs.verdict == 'admit'`. Set `fail-on-defer: 'true'` to fail on `defer` or `degraded`.
 
 **Verdict names.** The engine's lease verdicts (`ADMIT`, `DEFER`, `SHED`, `DENY`; [docs/architecture.md](docs/architecture.md)) and the Action/CLI verdicts (`admit`, `defer`, `degraded`) are separate vocabularies, because the CLI does not run the engine. `admit` and `defer` mean what `ADMIT` and `DEFER` mean; `degraded` is a refusal of a required demand or an unknown reading and has no exact engine twin (closest: `DENY`). `SHED` (dropped by coalescing) exists only in the engine.
 
