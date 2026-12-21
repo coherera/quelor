@@ -268,6 +268,38 @@ func TestClassify(t *testing.T) {
 	})
 }
 
+func TestClassifyJSON(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		log  string
+		want string
+	}{
+		{"resource", []string{"--http-status", "429"}, "", "resource-exhausted"},
+		{"dependency", []string{"--http-status", "503"}, "", "dependency-unavailable"},
+		{"flaky", []string{"--exit-code", "1"}, "runner has received a shutdown signal", "flaky"},
+		{"defect", []string{"--exit-code", "1"}, "AssertionError", "real-defect"},
+		{"unknown", []string{"--exit-code", "1"}, "unrecognized failure", "unknown"},
+		{"success", nil, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"classify", "--json"}, tc.args...)
+			code, stdout, stderr := execCLI(t, args, tc.log, nil)
+			if code != 0 || stderr != "" {
+				t.Fatalf("exit %d stderr %q stdout %q", code, stderr, stdout)
+			}
+			var got map[string]string
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatal(err)
+			}
+			if class, ok := got["failure_class"]; !ok || class != tc.want {
+				t.Fatalf("failure_class = %q (present: %v), want %q", class, ok, tc.want)
+			}
+		})
+	}
+}
+
 func TestReplayAndVersion(t *testing.T) {
 	dir := t.TempDir()
 	tracePath := filepath.Join(dir, "t.jsonl")

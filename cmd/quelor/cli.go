@@ -30,7 +30,7 @@ const usageText = `usage: quelor <command> [flags]
 
 commands:
   admit --resource <github_api|github_search|github_graphql|github_code_search> --need <n> [--optional] [--json] [--api-url <url>]
-  classify [--exit-code <n>] [--http-status <n>] [--timed-out] [--log-file <path>|-] [--rules <path>]
+  classify [--exit-code <n>] [--http-status <n>] [--timed-out] [--log-file <path>|-] [--rules <path>] [--json]
   mcp [--rate <n>/<dur>] [--max-concurrent <n>] [--call-timeout <dur>] [--coalesce] [--trace <file.jsonl>] -- <server-cmd> [args...]
   replay --trace <file.jsonl> --decider <file.yaml> [--json]
   version
@@ -120,6 +120,7 @@ func runClassify(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	timedOut := fs.Bool("timed-out", false, "unit timed out")
 	logFile := fs.String("log-file", "", "log file path, or - for stdin")
 	rulesPath := fs.String("rules", "", "ruleset file; default ruleset when empty")
+	asJSON := fs.Bool("json", false, "print the result as JSON")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -153,6 +154,16 @@ func runClassify(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Log:        logText,
 		TimedOut:   *timedOut,
 	})
+	if *asJSON {
+		result := struct {
+			FailureClass quelor.OutcomeClass `json:"failure_class"`
+		}{FailureClass: got.Class}
+		if err := json.NewEncoder(stdout).Encode(result); err != nil {
+			fmt.Fprintf(stderr, "classify: %v\n", err)
+			return exitIO
+		}
+		return exitOK
+	}
 	if !got.Failed {
 		fmt.Fprintln(stdout, "success")
 		return exitOK

@@ -73,6 +73,23 @@ Exit codes are as in "Try it in 2 minutes" above. The Action sets the `verdict` 
 
 **Verdict names.** The engine's lease verdicts (`ADMIT`, `DEFER`, `SHED`, `DENY`; [docs/architecture.md](docs/architecture.md)) and the Action/CLI verdicts (`admit`, `defer`, `degraded`) are separate vocabularies, because the CLI does not run the engine. `admit` and `defer` mean what `ADMIT` and `DEFER` mean; `degraded` is a refusal of a required demand or an unknown reading and has no exact engine twin (closest: `DENY`). `SHED` (dropped by coalescing) exists only in the engine.
 
+To classify a completed execution, set `command: classify` and supply its
+`exit-code`, `http-status`, `timed-out` or `log-file` as appropriate:
+
+```yaml
+- name: Classify the execution
+  id: classify
+  uses: coherera/quelor@v0
+  with:
+    command: classify
+    http-status: '429'
+```
+
+The Action exports `failure_class`, using the same five classes as the CLI.
+It is empty for a successful execution. The equivalent machine-readable CLI
+invocation is `quelor classify --http-status 429 --json`, which emits
+`{"failure_class":"resource-exhausted"}`.
+
 ## Stop the agent tool stampede: `quelor mcp`
 
 [Watch the offline demo](examples/mcp-defer-demo/demo.cast) or run `examples/mcp-defer-demo/run.sh` with Python 3 and `quelor` on PATH. Eight calls enter; compare the client replies with the IDs the echo server actually receives.

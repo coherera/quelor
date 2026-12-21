@@ -32,3 +32,13 @@ jobs:
         run: |
           echo "verdict=$VERDICT remaining=$REMAINING"
           case "$VERDICT" in admit|defer|degraded) ;; *) echo "unexpected verdict" >&2; exit 1;; esac
+      - name: Classify a rate-limited execution
+        id: classify
+        uses: ./
+        with:
+          command: classify
+          http-status: '429'
+      - name: Failure class is exported
+        env:
+          FAILURE_CLASS: ${{ steps.classify.outputs.failure_class }}
+        run: test "$FAILURE_CLASS" = resource-exhausted
