@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -413,4 +414,233 @@ func TestMCPFlagsAndSeparator(t *testing.T) {
 			t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
 	})
+}
+
+func dockerHubEnv(user, token, output string) func(string) string {
+	return func(k string) string {
+		switch k {
+		case "DOCKERHUB_USERNAME":
+			return user
+		case "DOCKERHUB_TOKEN":
+			return token
+		case "GITHUB_OUTPUT":
+			return output
+		default:
+			return ""
+		}
+	}
+}
+
+// Installs the reader seam for the duration of the test and reports the
+// credentials the token endpoint saw.
+func dockerHubServers(t *testing.T, token, registry http.HandlerFunc) func() (string, string) {
+	t.Helper()
+	var mu sync.Mutex
+	var gotUser, gotPass string
+	if token == nil {
+		token = func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"registry-token"}`))
+		}
+	}
+	auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, _ := r.BasicAuth()
+		mu.Lock()
+		gotUser, gotPass = user, pass
+		mu.Unlock()
+		token(w, r)
+	}))
+	t.Cleanup(auth.Close)
+	reg := httptest.NewServer(registry)
+	t.Cleanup(reg.Close)
+
+	prev := newDockerHubReader
+	newDockerHubReader = func(username, tok string) admit.ResourceReader {
+		return &admit.DockerHubReader{
+			Username:    username,
+			Token:       tok,
+			AuthURL:     auth.URL,
+			RegistryURL: reg.URL,
+		}
+	}
+	t.Cleanup(func() { newDockerHubReader = prev })
+
+	return func() (string, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return gotUser, gotPass
+	}
+}
+
+func dockerHubRegistry(header map[string]string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		for k, v := range header {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+// The verdict matrix that #52 asks for, driven end to end through runAdmit.
+// The verdict matrix that #52 asks for, driven end to end through runAdmit.
+func TestAdmitDockerHubVerdicts(t *testing.T) {
+	enough := dockerHubRegistry(map[string]string{"ratelimit-limit": "100;w=21600", "ratelimit-remaining": "90;w=21600"})
+	short := dockerHubRegistry(map[string]string{"ratelimit-limit": "100;w=21600", "ratelimit-remaining": "10;w=21600"})
+	absent := dockerHubRegistry(nil)
+	refuse := func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }
+	spent := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ratelimit-limit", "100;w=21600")
+		w.Header().Set("ratelimit-remaining", "0;w=21600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}
+
+	cases := []struct {
+		name       string
+		token      http.HandlerFunc
+		registry   http.HandlerFunc
+		optional   bool
+		wantExit   int
+		wantLine   string
+		wantOutput string
+		wantReason string
+	}{
+		{"enough admits", nil, enough, false, 0,
+			"admit dockerhub_pulls need=50 remaining=90 reset=", "verdict=admit\nremaining=90\n", ""},
+		{"short defers when optional", nil, short, true, 42,
+			"defer dockerhub_pulls need=50 remaining=10 reset=", "verdict=defer\nremaining=10\n",
+			"reset time unavailable"},
+		{"short degrades when required", nil, short, false, 43,
+			"degraded dockerhub_pulls need=50 remaining=10 reset=", "verdict=degraded\nremaining=10\n",
+			"demand is required"},
+		{"spent budget defers when optional", nil, spent, true, 42,
+			"defer dockerhub_pulls need=50 remaining=0 reset=", "verdict=defer\nremaining=0\n",
+			"reset time unavailable"},
+		{"spent budget degrades when required", nil, spent, false, 43,
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=0\n",
+			"demand is required"},
+		{"absent header degrades", nil, absent, false, 43,
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n",
+			"missing ratelimit-remaining"},
+		{"absent header degrades even when optional", nil, absent, true, 43,
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n",
+			"missing ratelimit-remaining"},
+		{"token endpoint failure degrades", refuse, enough, false, 43,
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n",
+			"token request: http 401"},
+		{"token endpoint failure degrades even when optional", refuse, enough, true, 43,
+			"degraded dockerhub_pulls need=50 remaining=0 reset=", "verdict=degraded\nremaining=\n",
+			"token request: http 401"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dockerHubServers(t, tc.token, tc.registry)
+			outPath := filepath.Join(t.TempDir(), "github_output")
+			args := []string{"admit", "--resource", "dockerhub_pulls", "--need", "50"}
+			if tc.optional {
+				args = append(args, "--optional")
+			}
+			code, stdout, stderr := execCLI(t, args, "", dockerHubEnv("", "", outPath))
+
+			if code != tc.wantExit {
+				t.Fatalf("exit %d, want %d; stdout %q stderr %q", code, tc.wantExit, stdout, stderr)
+			}
+			if strings.TrimSpace(stdout) != tc.wantLine {
+				t.Fatalf("stdout %q, want %q", strings.TrimSpace(stdout), tc.wantLine)
+			}
+			body, err := os.ReadFile(outPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != tc.wantOutput {
+				t.Fatalf("GITHUB_OUTPUT %q, want %q", body, tc.wantOutput)
+			}
+			if tc.wantExit == 0 {
+				if stderr != "" {
+					t.Fatalf("an admit verdict wrote stderr %q", stderr)
+				}
+				return
+			}
+			// Without this, every cause above prints the same stdout line.
+			if !strings.Contains(stderr, tc.wantReason) {
+				t.Fatalf("stderr %q, want it to name the cause %q", stderr, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestAdmitDockerHubWiresCredentials(t *testing.T) {
+	const user, token = "dockerhub-user", "dckr_pat_CLI_SECRET"
+	creds := dockerHubServers(t, nil, dockerHubRegistry(
+		map[string]string{"ratelimit-limit": "100;w=21600", "ratelimit-remaining": "90;w=21600"}))
+	outPath := filepath.Join(t.TempDir(), "github_output")
+
+	args := []string{"admit", "--resource", "dockerhub_pulls", "--need", "50"}
+	code, stdout, stderr := execCLI(t, args, "", dockerHubEnv(user, token, outPath))
+
+	if code != 0 {
+		t.Fatalf("exit %d, want 0; stdout %q stderr %q", code, stdout, stderr)
+	}
+	gotUser, gotPass := creds()
+	if gotUser != user || gotPass != token {
+		t.Fatalf("token request basic auth = %q/%q", gotUser, gotPass)
+	}
+	wantLine := "admit dockerhub_pulls need=50 remaining=90 reset="
+	if strings.TrimSpace(stdout) != wantLine {
+		t.Fatalf("stdout %q, want %q", strings.TrimSpace(stdout), wantLine)
+	}
+}
+
+// The leak surface is the failure path: Decide folds err.Error() into Reason,
+// and --json encodes Reason to stdout.
+func TestAdmitDockerHubFailuresNeverPrintCredentials(t *testing.T) {
+	const user, token = "dockerhub-user", "dckr_pat_CLI_SECRET"
+	refuse := func(w http.ResponseWriter, r *http.Request) {
+		user, pass, _ := r.BasicAuth()
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"details":"bad credentials for ` + user + `:` + pass + `"}`))
+	}
+	cases := []struct {
+		name     string
+		token    http.HandlerFunc
+		registry http.HandlerFunc
+	}{
+		{"token endpoint refuses", refuse, dockerHubRegistry(nil)},
+		{"registry omits the header", nil, dockerHubRegistry(nil)},
+		{"registry refuses", nil, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+		}},
+	}
+	for _, tc := range cases {
+		for _, asJSON := range []bool{false, true} {
+			name := tc.name
+			if asJSON {
+				name += " (json)"
+			}
+			t.Run(name, func(t *testing.T) {
+				dockerHubServers(t, tc.token, tc.registry)
+				outPath := filepath.Join(t.TempDir(), "github_output")
+				args := []string{"admit", "--resource", "dockerhub_pulls", "--need", "50"}
+				if asJSON {
+					args = append(args, "--json")
+				}
+				code, stdout, stderr := execCLI(t, args, "", dockerHubEnv(user, token, outPath))
+
+				if code != 43 {
+					t.Fatalf("exit %d, want 43", code)
+				}
+				body, err := os.ReadFile(outPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				all := stdout + stderr + string(body)
+				if strings.Contains(all, token) {
+					t.Fatalf("token leaked: %q", all)
+				}
+				if strings.Contains(all, user) {
+					t.Fatalf("username leaked: %q", all)
+				}
+			})
+		}
+	}
 }
