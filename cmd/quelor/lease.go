@@ -77,9 +77,11 @@ func (d demandFlag) Set(v string) error {
 }
 
 // cleanID reports whether an identifier can be compared and printed exactly as
-// written: not empty, no surrounding space and no control character.
+// written: not empty, no surrounding space, no control character, and no U+FFFD,
+// which encoding/json puts in place of bytes it could not read.
 func cleanID(s string) bool {
-	return s != "" && s == strings.TrimSpace(s) && strings.IndexFunc(s, unicode.IsControl) < 0
+	return s != "" && s == strings.TrimSpace(s) && !strings.ContainsRune(s, unicode.ReplacementChar) &&
+		strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
 // cleanLeaseID is stricter: a lease id is one space-delimited field of the
@@ -271,8 +273,8 @@ func (c *leaseClient) post(ctx context.Context, path string, body, out any) erro
 		var v struct {
 			Verdict quelor.Verdict `json:"verdict"`
 		}
-		if err := json.Unmarshal(data, &v); err != nil || v.Verdict.Kind == quelor.Admit {
-			return fmt.Errorf("%w: http 401 with an admit verdict", errDegraded)
+		if err := json.Unmarshal(data, &v); err != nil || v.Verdict.Kind != quelor.Deny {
+			return fmt.Errorf("%w: http 401", errDegraded)
 		}
 	}
 	return nil
@@ -453,9 +455,9 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		res = leaseResult{Op: "settle", LeaseID: req.LeaseID}
 		if err := c.post(context.Background(), "/v1/lease/settle", req, &out); err != nil {
 			res.Verdict, res.Reason, res.Exit = "degraded", err.Error(), exitLeaseDegraded
-		} else if out.LeaseID == "" {
-			// A 401 error body or an empty reply decodes without error but
-			// settles nothing; never report it as settled.
+		} else if out.LeaseID != req.LeaseID {
+			// An empty reply, or one about another lease, decodes without error
+			// but does not settle this one; never report it as settled.
 			res.Verdict, res.Reason, res.Exit = "degraded", "settle-not-acknowledged", exitLeaseDegraded
 		} else {
 			res.Verdict, res.Exit = "settled", exitLeaseAdmit

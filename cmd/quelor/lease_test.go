@@ -265,6 +265,9 @@ func TestLeaseAmbiguousReplyIsDegraded(t *testing.T) {
 		{"acquire lease id with space", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1 reason=x"}}`, 200},
 		{"acquire lease id with tab", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1\tx"}}`, 200},
 		{"acquire admit on a 401", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1"}}`, 401},
+		{"acquire lease id with invalid UTF-8", "acquire", "{\"verdict\":{\"kind\":\"ADMIT\"},\"lease\":{\"id\":\"L\xff1\"}}", 200},
+		{"settle for another lease", "settle", `{"lease_id":"L2"}`, 200},
+		{"settle acknowledged on a 401", "settle", `{"lease_id":"L1"}`, 401},
 		{"renew admit without a lease", "renew", `{"verdict":{"kind":"ADMIT"}}`, 200},
 		{"renew admit for another lease", "renew", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L2"}}`, 200},
 	}
@@ -276,8 +279,8 @@ func TestLeaseAmbiguousReplyIsDegraded(t *testing.T) {
 			}))
 			defer srv.Close()
 			args := []string{"lease", "acquire", "--unit", "u", "--demand", "x=1"}
-			if tc.op == "renew" {
-				args = []string{"lease", "renew", "--lease", "L1"}
+			if tc.op != "acquire" {
+				args = []string{"lease", tc.op, "--lease", "L1"}
 			}
 			args = append(args, "--url", srv.URL, "--holder", "ci", "--json")
 			code, out, _ := execCLI(t, args, "", nil)

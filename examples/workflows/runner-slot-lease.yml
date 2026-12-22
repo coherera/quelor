@@ -51,14 +51,21 @@ jobs:
         env:
           LEASE_ID: ${{ steps.lease.outputs.lease_id }}
         # A lease expires after the daemon's lease_ttl (30s by default) and its
-        # slot goes to the next job, so renew it for as long as the work runs.
+        # slot goes to the next job. Renew it while the work runs, and stop the
+        # work after two failed renewals in a row, before the slot is given away.
         run: |
-          while sleep 10; do
-            quelor lease renew --holder ci --lease "$LEASE_ID" || echo "::warning::lease not renewed"
-          done &
-          renewer=$!
-          trap 'kill "$renewer" 2>/dev/null || true' EXIT
-          ./scripts/heavy-tests.sh   # your step
+          ./scripts/heavy-tests.sh &   # your step
+          work=$!
+          misses=0
+          while sleep 10 && kill -0 "$work" 2>/dev/null; do
+            if quelor lease renew --holder ci --lease "$LEASE_ID"; then misses=0; else misses=$((misses + 1)); fi
+            if [ "$misses" -ge 2 ]; then
+              echo "::error::the lease could not be renewed; stopping the work"
+              kill "$work"
+              exit 1
+            fi
+          done
+          wait "$work"
 
       - name: Settle the lease
         if: always() && steps.lease.outputs.lease_id != ''
