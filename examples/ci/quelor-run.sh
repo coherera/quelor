@@ -146,22 +146,22 @@ renew_loop() {
   trap '[ -n "$job" ] && kill "$job" 2>/dev/null; exit 0' TERM
   trap '' INT HUP
   while :; do
-    sleep "$RENEW_EVERY" & job=$!
-    wait "$job"
     kill -0 $$ 2>/dev/null || exit 0 # the script is gone: let the lease expire
     lease renew --timeout 3s --lease "$lease_id" > /dev/null 2>&1 & job=$!
     wait "$job"
     case $? in
-      0) misses=0; continue ;;
+      0) misses=0 ;;
       44) misses=2 ;;
       *) misses=$((misses + 1)) ;;
     esac
-    echo "quelor: lease not renewed" >&2
+    [ "$misses" -eq 0 ] || echo "quelor: lease not renewed" >&2
     if [ "$misses" -ge 2 ]; then
       echo "quelor: stopping the command, the slot may be given away" >&2
       kill -TERM -- "-$child" 2>/dev/null
       exit 0
     fi
+    sleep "$RENEW_EVERY" & job=$!
+    wait "$job"
   done
 }
 renew_loop &

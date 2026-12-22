@@ -44,7 +44,7 @@ export STUB_EXIT=0 STUB_LINE='acquire verdict=admit lease_id=L1'
 : > "$STUB_LOG"
 bash "$run" --unit u --demand x=1 -- bash -c 'sleep 2.5; exit 7' 2> /dev/null
 check 'command status is kept' "$?" 7
-check 'a long command renews' "$(grep -c '^lease renew .*--lease L1' "$STUB_LOG")" 2
+check 'a long command renews, first at once' "$(grep -c '^lease renew .*--lease L1' "$STUB_LOG")" 3
 check 'settle is last' "$(last)" 'lease settle --lease L1 --exit-code 7 --holder ci'
 sleep 1.5
 check 'renewing stops after settle' "$(last)" 'lease settle --lease L1 --exit-code 7 --holder ci'
