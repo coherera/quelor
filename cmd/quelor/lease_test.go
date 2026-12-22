@@ -334,6 +334,20 @@ func TestLeaseOutputIsOneLine(t *testing.T) {
 	}
 }
 
+// A daemon that says the lease is gone, or not ours, is a definite answer: the
+// holder must stop now, not retry.
+func TestLeaseRenewOfALostLeaseIsDenied(t *testing.T) {
+	srv := quelordServer(t, oneSlot)
+	env := envURL(srv.URL, nil)
+	if code, out, _ := execCLI(t, []string{"lease", "renew", "--lease", "gone", "--holder", "ci"}, "", env); code != exitLeaseDenied {
+		t.Fatalf("unknown lease: exit %d out %s", code, out)
+	}
+	_, out, _ := execCLI(t, []string{"lease", "acquire", "--unit", "u", "--holder", "ci", "--demand", "runner_slots=1", "--json"}, "", env)
+	if code, out, _ := execCLI(t, []string{"lease", "renew", "--lease", decodeLease(t, out).LeaseID, "--holder", "other"}, "", env); code != exitLeaseDenied {
+		t.Fatalf("another holder: exit %d out %s", code, out)
+	}
+}
+
 // Resource names are data, not field names: two that differ only in case are legal.
 func TestLeaseResourceNamesMayDifferInCase(t *testing.T) {
 	srv := quelordServer(t, oneSlot+"  - id: Runner_Slots\n    capacity_model: lease\n    capacity: 1\n")

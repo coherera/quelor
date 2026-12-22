@@ -37,7 +37,7 @@ jobs:
           UNIT: ${{ github.repository }}/${{ github.run_id }}/${{ github.run_attempt }}
         run: |
           set +e
-          quelor lease acquire --holder ci --unit "$UNIT" \
+          quelor lease acquire --timeout 3s --holder ci --unit "$UNIT" \
             --demand runner_slots=1 --priority "$PRIORITY" --wait 10m
           code=$?
           set -e
@@ -53,21 +53,24 @@ jobs:
         # A lease expires after the daemon's lease_ttl (30s by default) and its
         # slot goes to the next job. Renew it while the work runs, and stop the
         # work and everything it started when a renewal is denied, or fails twice
-        # in a row: at most 2 x (10s + 3s), so before the slot is given away.
+        # in a row, so before the slot is given away. A cancel stops it too.
         run: |
           set -m   # gives the work its own process group
           ./scripts/heavy-tests.sh &   # your step
           work=$!
+          trap 'kill -KILL -- "-$work" 2>/dev/null || true' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           misses=0
-          while sleep 10 && kill -0 "$work" 2>/dev/null; do
+          while kill -0 "$work" 2>/dev/null; do
             code=0
             quelor lease renew --timeout 3s --holder ci --lease "$LEASE_ID" || code=$?
             case "$code" in 0) misses=0 ;; 44) misses=2 ;; *) misses=$((misses + 1)) ;; esac
             if [ "$misses" -ge 2 ]; then
               echo "::error::the lease could not be renewed; stopping the work"
-              kill -KILL -- "-$work"
               exit 1
             fi
+            sleep 10 & wait $!   # wait, so that a cancel is handled at once
           done
           wait "$work"
 

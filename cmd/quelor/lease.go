@@ -244,6 +244,10 @@ type leaseClient struct {
 // errDegraded marks every failure that means "no answer from the daemon".
 var errDegraded = errors.New("degraded")
 
+// errRefused marks a 403 or 404: the daemon answered that the lease is not
+// held by this holder, or is gone.
+var errRefused = errors.New("refused")
+
 // post sends body and decodes a 200 or 401 verdict body into out. Any other
 // outcome, including an unreachable daemon, is errDegraded.
 func (c *leaseClient) post(ctx context.Context, path string, body, out any) error {
@@ -281,7 +285,11 @@ func (c *leaseClient) post(ctx context.Context, path string, body, out any) erro
 		if e.Error == "" {
 			e.Error = http.StatusText(resp.StatusCode)
 		}
-		return fmt.Errorf("%w: http %d: %s", errDegraded, resp.StatusCode, e.Error)
+		kind := errDegraded
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {
+			kind = errRefused
+		}
+		return fmt.Errorf("%w: http %d: %s", kind, resp.StatusCode, e.Error)
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("%w: decode: %v", errDegraded, err)
@@ -444,7 +452,9 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		}
 		var out quelor.RenewResult
 		res = leaseResult{Op: "renew"}
-		if err := c.post(context.Background(), "/v1/lease/renew", req, &out); err != nil {
+		if err := c.post(context.Background(), "/v1/lease/renew", req, &out); errors.Is(err, errRefused) {
+			res.Verdict, res.Reason, res.Exit = "deny", err.Error(), exitLeaseDenied
+		} else if err != nil {
 			res.Verdict, res.Reason, res.Exit = "degraded", err.Error(), exitLeaseDegraded
 		} else {
 			res.Verdict, res.Exit = verdictExit(out.Verdict.Kind)
