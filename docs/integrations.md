@@ -24,9 +24,9 @@ never treated as admit.
 | Where the work runs | How | Status |
 |---|---|---|
 | GitHub Actions, rate limits | [`coherera/quelor@v0`](../action.yml) (`admit`) | shipped |
-| GitHub Actions, shared slots and budgets | `quelor lease` in a step: [example](../examples/workflows/runner-slot-lease.yml) | in review (#98); Action inputs #100 |
+| GitHub Actions, shared slots and budgets | `quelor lease` in a step: [example](../examples/workflows/runner-slot-lease.yml) | on `main`, not yet in a release; Action inputs #100 |
 | MCP tool calls (any agent client) | [`quelor mcp`](mcp.md) | shipped |
-| Any shell or CI system | [`quelor lease`](../README.md#run-the-daemon), [`examples/ci/quelor-run.sh`](../examples/ci/quelor-run.sh) | in review (#98) |
+| Any shell or CI system | [`quelor lease`](../README.md#run-the-daemon), [`examples/ci/quelor-run.sh`](../examples/ci/quelor-run.sh) | on `main`, not yet in a release |
 | GitLab CI | recipe below; component #101 | recipe here, **open** |
 | Buildkite | recipe below; plugin #102 | recipe here, **open** |
 | CircleCI | orb #103 | **open** |
@@ -50,6 +50,10 @@ integration shares.
 `examples/ci/quelor-run.sh` leases, runs a command, and settles with the command's exit
 code. If Quelor says not now, or cannot answer, the command does not run and the script
 exits `$QUELOR_SKIP_EXIT` (default `0`, so the job stays green). It exits `44` on a deny.
+
+While the command runs, the script renews the lease every `$QUELOR_RENEW_EVERY` seconds
+(default `10`). Keep that well under the daemon's `lease_ttl` (default `30s`): when a lease
+expires, its slot goes to the next job.
 
 Set `QUELOR_URL`, and `QUELOR_TOKEN` if your `quelord` uses holder tokens, as masked CI
 variables.
