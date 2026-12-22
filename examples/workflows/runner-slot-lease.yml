@@ -6,7 +6,8 @@
 #
 # Needs: a reachable quelord with a `runner_slots` resource (see
 # examples/quelord.yaml), its URL in the QUELOR_URL variable and a holder token
-# in the QUELOR_TOKEN secret.
+# in the QUELOR_TOKEN secret. The token is sent as a bearer token: use an https
+# URL unless the daemon is on a private network.
 name: runner-slot-lease
 on:
   pull_request:
@@ -47,7 +48,17 @@ jobs:
       - name: Heavy tests
         id: tests
         if: steps.lease.outputs.verdict == 'admit'
-        run: ./scripts/heavy-tests.sh   # your step
+        env:
+          LEASE_ID: ${{ steps.lease.outputs.lease_id }}
+        # A lease expires after the daemon's lease_ttl (30s by default) and its
+        # slot goes to the next job, so renew it for as long as the work runs.
+        run: |
+          while sleep 10; do
+            quelor lease renew --holder ci --lease "$LEASE_ID" || echo "::warning::lease not renewed"
+          done &
+          renewer=$!
+          trap 'kill "$renewer" 2>/dev/null || true' EXIT
+          ./scripts/heavy-tests.sh   # your step
 
       - name: Settle the lease
         if: always() && steps.lease.outputs.lease_id != ''

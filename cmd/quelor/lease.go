@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/coherera/quelor/pkg/quelor"
 )
@@ -60,19 +61,75 @@ func (d demandFlag) String() string {
 
 func (d demandFlag) Set(v string) error {
 	id, n, ok := strings.Cut(v, "=")
-	id = strings.TrimSpace(id)
-	if !ok || id == "" {
+	if !ok || !cleanID(id) {
 		return fmt.Errorf("want <resource>=<n>, got %q", v)
 	}
-	q, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
-	if err != nil || q <= 0 {
+	// ParseUint refuses a sign and surrounding space; 63 bits fit an int64.
+	q, err := strconv.ParseUint(n, 10, 63)
+	if err != nil || q == 0 {
 		return fmt.Errorf("quantity for %q must be a positive integer", id)
 	}
 	if _, dup := d[id]; dup {
 		return fmt.Errorf("resource %q given twice", id)
 	}
-	d[id] = q
+	d[id] = int64(q)
 	return nil
+}
+
+// cleanID reports whether an identifier can be compared and printed exactly as
+// written: not empty, no surrounding space and no control character.
+func cleanID(s string) bool {
+	return s != "" && s == strings.TrimSpace(s) && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+// cleanLeaseID is stricter: a lease id is one space-delimited field of the
+// output line, so it holds no space at all.
+func cleanLeaseID(s string) bool {
+	return cleanID(s) && strings.IndexFunc(s, unicode.IsSpace) < 0
+}
+
+// uniqueFields refuses a JSON reply that repeats a field, including two
+// spellings that differ only in case: encoding/json would match both to the
+// same struct field and keep the last one. Keys under "declared" and "delta"
+// are resource names, which are data and may differ in case.
+func uniqueFields(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return uniqueFieldsIn(dec, true)
+}
+
+func uniqueFieldsIn(dec *json.Decoder, fold bool) error {
+	t, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	open, ok := t.(json.Delim)
+	if !ok {
+		return nil
+	}
+	var seen []string
+	for dec.More() {
+		childFold := fold
+		if open == '{' {
+			t, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := t.(string)
+			for _, k := range seen {
+				if k == key || (fold && strings.EqualFold(k, key)) {
+					return fmt.Errorf("field %q given twice", key)
+				}
+			}
+			seen = append(seen, key)
+			childFold = !strings.EqualFold(key, "declared") && !strings.EqualFold(key, "delta")
+		}
+		if err := uniqueFieldsIn(dec, childFold); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token() // the closing delimiter
+	return err
 }
 
 // leaseResult is what the CLI prints and writes to GITHUB_OUTPUT.
@@ -130,8 +187,14 @@ func (r leaseResult) writeGitHubOutput(path string) error {
 		kv = append(kv, [2]string{"class", r.Class})
 	}
 	for _, p := range kv {
-		// Values come from the daemon; strip newlines so a value cannot add keys.
-		v := strings.NewReplacer("\n", " ", "\r", " ").Replace(p[1])
+		// Values come from the daemon; blank control characters so a value
+		// cannot add keys.
+		v := strings.Map(func(c rune) rune {
+			if unicode.IsControl(c) {
+				return ' '
+			}
+			return c
+		}, p[1])
 		if _, err := fmt.Fprintf(f, "%s=%s\n", p[0], v); err != nil {
 			return err
 		}
@@ -200,6 +263,17 @@ func (c *leaseClient) post(ctx context.Context, path string, body, out any) erro
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("%w: decode: %v", errDegraded, err)
+	}
+	if err := uniqueFields(data); err != nil {
+		return fmt.Errorf("%w: ambiguous reply: %v", errDegraded, err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		var v struct {
+			Verdict quelor.Verdict `json:"verdict"`
+		}
+		if err := json.Unmarshal(data, &v); err != nil || v.Verdict.Kind == quelor.Admit {
+			return fmt.Errorf("%w: http 401 with an admit verdict", errDegraded)
+		}
 	}
 	return nil
 }
@@ -275,6 +349,16 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		}
 	}
 
+	// Identifiers are sent as given or refused. An empty value is refused too:
+	// it usually means an unset CI variable, and would silently use a default.
+	for n, v := range map[string]string{"holder": *holder, "unit": *unit, "tenant": *tenant,
+		"priority": *priority, "coalesce-key": *coalesceKey, "lease": *leaseID} {
+		if set[n] && !cleanID(v) {
+			fmt.Fprintf(stderr, "lease %s: --%s %q is empty, padded or has a control character\n", op, n, v)
+			return exitUsage
+		}
+	}
+
 	base := strings.TrimRight(strings.TrimSpace(*url), "/")
 	if base == "" {
 		base = strings.TrimRight(strings.TrimSpace(getenv("QUELOR_URL")), "/")
@@ -283,7 +367,7 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		fmt.Fprintf(stderr, "lease %s: --url or $QUELOR_URL is required\n", op)
 		return exitUsage
 	}
-	if strings.TrimSpace(*holder) == "" {
+	if *holder == "" {
 		fmt.Fprintf(stderr, "lease %s: --holder is required\n", op)
 		return exitUsage
 	}
@@ -294,13 +378,15 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	c := &leaseClient{
 		base:  base,
 		token: strings.TrimSpace(getenv("QUELOR_TOKEN")),
-		http:  &http.Client{Timeout: *timeout},
+		http: &http.Client{Timeout: *timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse // only the configured daemon may answer; a 3xx is degraded
+		}},
 	}
 
 	var res leaseResult
 	switch op {
 	case "acquire":
-		if strings.TrimSpace(*unit) == "" || len(demands) == 0 {
+		if *unit == "" || len(demands) == 0 {
 			fmt.Fprintln(stderr, "lease acquire: --unit and at least one --demand are required")
 			return exitUsage
 		}
@@ -308,7 +394,7 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 			fmt.Fprintln(stderr, "lease acquire: --wait must be >= 0 and --poll > 0")
 			return exitUsage
 		}
-		p := quelor.Priority(strings.TrimSpace(*priority))
+		p := quelor.Priority(*priority)
 		switch p {
 		case "", quelor.PriorityOperatorDirective, quelor.PriorityReleaseCritical,
 			quelor.PriorityChange, quelor.PriorityScheduled, quelor.PriorityMaintenance:
@@ -317,20 +403,20 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 			return exitUsage
 		}
 		env := quelor.Envelope{
-			UnitID:      strings.TrimSpace(*unit),
-			TenantID:    strings.TrimSpace(*tenant),
-			HolderID:    strings.TrimSpace(*holder),
+			UnitID:      *unit,
+			TenantID:    *tenant,
+			HolderID:    *holder,
 			Demands:     map[string]int64(demands),
-			CoalesceKey: strings.TrimSpace(*coalesceKey),
+			CoalesceKey: *coalesceKey,
 			Priority:    p,
 		}
 		res = acquireWithWait(c, env, *wait, *poll, time.Now, sleepCtx)
 	case "renew":
-		if strings.TrimSpace(*leaseID) == "" {
+		if *leaseID == "" {
 			fmt.Fprintln(stderr, "lease renew: --lease is required")
 			return exitUsage
 		}
-		req := quelor.RenewRequest{LeaseID: strings.TrimSpace(*leaseID), HolderID: strings.TrimSpace(*holder)}
+		req := quelor.RenewRequest{LeaseID: *leaseID, HolderID: *holder}
 		if len(delta) > 0 {
 			req.Delta = map[string]int64(delta)
 		}
@@ -345,13 +431,18 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 			if out.Lease != nil {
 				res.ExpiresAt = &out.Lease.ExpiresAt
 			}
+			if out.Verdict.Kind == quelor.Admit && (out.Lease == nil || out.Lease.ID != req.LeaseID) {
+				// Nothing shows that this lease was the one extended.
+				res.Verdict, res.Reason, res.Exit = "degraded", "admit-for-another-lease", exitLeaseDegraded
+				res.ExpiresAt = nil
+			}
 		}
 	case "settle":
-		if strings.TrimSpace(*leaseID) == "" {
+		if *leaseID == "" {
 			fmt.Fprintln(stderr, "lease settle: --lease is required")
 			return exitUsage
 		}
-		req := quelor.SettleRequest{LeaseID: strings.TrimSpace(*leaseID), HolderID: strings.TrimSpace(*holder)}
+		req := quelor.SettleRequest{LeaseID: *leaseID, HolderID: *holder}
 		if len(consumed) > 0 {
 			req.Consumed = map[string]int64(consumed)
 		}
@@ -416,6 +507,11 @@ func acquireWithWait(c *leaseClient, env quelor.Envelope, wait, poll time.Durati
 		if out.Verdict.Kind == quelor.Admit && res.LeaseID == "" {
 			// An admit with no lease cannot be settled; report it, never run on it.
 			res.Verdict, res.Reason, res.Exit = "degraded", "admit-without-lease", exitLeaseDegraded
+			return res
+		}
+		if res.LeaseID != "" && !cleanLeaseID(res.LeaseID) {
+			res.LeaseID, res.ExpiresAt = "", nil
+			res.Verdict, res.Reason, res.Exit = "degraded", "unusable-lease-id", exitLeaseDegraded
 			return res
 		}
 		if out.Verdict.Kind != quelor.Defer {

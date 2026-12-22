@@ -253,3 +253,81 @@ func TestLeaseSettleRejectedIsDegraded(t *testing.T) {
 		t.Fatalf("empty settle body: exit %d out %s", code, out)
 	}
 }
+
+// A reply the CLI cannot read in exactly one way is degraded, never an admit.
+func TestLeaseAmbiguousReplyIsDegraded(t *testing.T) {
+	cases := []struct {
+		name, op, body string
+		status         int
+	}{
+		{"acquire case-variant verdict", "acquire", `{"verdict":{"kind":"DENY"},"Verdict":{"kind":"ADMIT"},"lease":{"id":"L1"}}`, 200},
+		{"acquire duplicate kind", "acquire", `{"verdict":{"kind":"DENY","kind":"ADMIT"},"lease":{"id":"L1"}}`, 200},
+		{"acquire lease id with space", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1 reason=x"}}`, 200},
+		{"acquire lease id with tab", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1\tx"}}`, 200},
+		{"acquire admit on a 401", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1"}}`, 401},
+		{"renew admit without a lease", "renew", `{"verdict":{"kind":"ADMIT"}}`, 200},
+		{"renew admit for another lease", "renew", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L2"}}`, 200},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			args := []string{"lease", "acquire", "--unit", "u", "--demand", "x=1"}
+			if tc.op == "renew" {
+				args = []string{"lease", "renew", "--lease", "L1"}
+			}
+			args = append(args, "--url", srv.URL, "--holder", "ci", "--json")
+			code, out, _ := execCLI(t, args, "", nil)
+			if r := decodeLease(t, out); code != exitLeaseDegraded || r.Verdict != "degraded" {
+				t.Fatalf("exit %d out %s", code, out)
+			}
+		})
+	}
+}
+
+// Resource names are data, not field names: two that differ only in case are legal.
+func TestLeaseResourceNamesMayDifferInCase(t *testing.T) {
+	srv := quelordServer(t, oneSlot+"  - id: Runner_Slots\n    capacity_model: lease\n    capacity: 1\n")
+	code, out, errb := execCLI(t, []string{"lease", "acquire", "--unit", "u", "--holder", "ci", "--demand", "runner_slots=1", "--demand", "Runner_Slots=1"}, "", envURL(srv.URL, nil))
+	if code != 0 {
+		t.Fatalf("exit %d out %s err %s", code, out, errb)
+	}
+}
+
+// Identifiers are sent as given or refused, never silently rewritten.
+func TestLeaseRefusesPaddedOrEmptyIdentifiers(t *testing.T) {
+	base := []string{"lease", "acquire", "--url", "http://127.0.0.1:1"}
+	ok := map[string]string{"--holder": "h", "--unit": "u", "--demand": "x=1"}
+	for _, bad := range [][2]string{
+		{"--holder", " h"}, {"--unit", "u "}, {"--tenant", " t"}, {"--tenant", ""}, {"--priority", ""},
+		{"--unit", "a\tb"}, {"--demand", "x = 1"}, {"--demand", "x=+1"},
+	} {
+		args := append([]string{}, base...)
+		for k, v := range ok {
+			if k != bad[0] {
+				args = append(args, k, v)
+			}
+		}
+		args = append(args, bad[0], bad[1])
+		if code, _, _ := execCLI(t, args, "", nil); code != exitUsage {
+			t.Errorf("%s %q: exit %d, want %d", bad[0], bad[1], code, exitUsage)
+		}
+	}
+}
+
+// Only the configured daemon may answer: a redirect target's admit is not one.
+func TestLeaseRedirectIsDegraded(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1"}}`))
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusFound))
+	defer srv.Close()
+	code, out, _ := execCLI(t, []string{"lease", "acquire", "--url", srv.URL, "--unit", "u", "--holder", "ci", "--demand", "x=1"}, "", nil)
+	if code != exitLeaseDegraded {
+		t.Fatalf("exit %d out %s", code, out)
+	}
+}
