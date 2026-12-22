@@ -45,16 +45,16 @@ export STUB_EXIT=0 STUB_LINE='acquire verdict=admit lease_id=L1'
 bash "$run" --unit u --demand x=1 -- bash -c 'sleep 2.5; exit 7' 2> /dev/null
 check 'command status is kept' "$?" 7
 check 'a long command renews' "$(grep -c '^lease renew .*--lease L1' "$STUB_LOG")" 2
-check 'settle is last' "$(last)" 'lease settle --holder ci --lease L1 --exit-code 7'
+check 'settle is last' "$(last)" 'lease settle --lease L1 --exit-code 7 --holder ci'
 sleep 1.5
-check 'renewing stops after settle' "$(last)" 'lease settle --holder ci --lease L1 --exit-code 7'
+check 'renewing stops after settle' "$(last)" 'lease settle --lease L1 --exit-code 7 --holder ci'
 
 echo hello > "$root/in"
 check 'the command reads stdin' "$(bash "$run" --unit u -- cat < "$root/in" 2> /dev/null)" hello
 
 : > "$STUB_LOG"
 bash "$run" --url http://d:1 --timeout=3s --unit u -- true 2> /dev/null
-check 'settle uses the same daemon' "$(last)" 'lease settle --url http://d:1 --timeout=3s --holder ci --lease L1 --exit-code 0'
+check 'settle uses the same daemon' "$(last)" 'lease settle --url http://d:1 --timeout=3s --lease L1 --exit-code 0 --holder ci'
 
 rm -f "$root/ran"
 bash "$run" --unit u --json -- touch "$root/ran" 2> /dev/null
@@ -80,7 +80,7 @@ cancel() { : > "$STUB_LOG"; python3 "$root/cancel.py" "$@"; }
 for pair in INT:130 TERM:143 HUP:129; do
   sig=${pair%:*} want=${pair#*:}
   check "SIG$sig is prompt" "$(cancel "$sig" 0.7 bash -c 'sleep 7.77; true')" "exit=$want prompt"
-  check "SIG$sig settles once" "$(grep '^lease settle' "$STUB_LOG")" "lease settle --holder ci --lease L1 --exit-code $want"
+  check "SIG$sig settles once" "$(grep '^lease settle' "$STUB_LOG")" "lease settle --lease L1 --exit-code $want --holder ci"
   check "SIG$sig leaves no command behind" "$(running 'sleep 7.77')" 0
 done
 
@@ -88,7 +88,12 @@ done
 : > "$STUB_LOG"
 STUB_RENEW_EXIT=43 timeout 6 bash "$run" --unit u --demand x=1 -- sleep 7.77 2> /dev/null
 check 'a lost lease stops the command' "exit=$? left=$(running 'sleep 7.77')" 'exit=143 left=0'
-check 'and settles as failed' "$(last)" 'lease settle --holder ci --lease L1 --exit-code 143'
+check 'and settles as failed' "$(last)" 'lease settle --lease L1 --exit-code 143 --holder ci'
+
+: > "$STUB_LOG"
+STUB_RENEW_EXIT=44 timeout 6 bash "$run" --unit u --demand x=1 -- sleep 7.77 2> /dev/null
+check 'a denied renewal stops the command at once' "exit=$? renewals=$(grep -c renew "$STUB_LOG")" 'exit=143 renewals=1'
+check 'a renewal gives up quickly' "$(grep -c 'renew --timeout 3s ' "$STUB_LOG")" 1
 
 export STUB_RENEW_SLEEP=6.66
 check 'a hung renew does not delay a cancel' "$(cancel TERM 1.7 sleep 8)" 'exit=143 prompt'

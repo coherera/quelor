@@ -11,9 +11,10 @@
 # it is the command. $QUELOR_TOKEN, if set, is the holder token.
 #
 # The lease is renewed every $QUELOR_RENEW_EVERY seconds (default 10) while the
-# command runs. An expired lease gives the slot to the next job, so after two
-# failed renewals in a row the command is stopped. Keep the interval under a
-# third of the daemon's lease_ttl (default 30s) so that this happens in time.
+# command runs. An expired lease gives the slot to the next job, so the command is
+# stopped when a renewal is denied, or fails twice in a row. A renewal gives up
+# after 3 seconds: keep 2 x (interval + 3) under the daemon's lease_ttl (default
+# 30s) so that this happens in time.
 #
 # Exit status:
 #   the command's own status when it ran;
@@ -60,8 +61,9 @@ shift
 # lease <op> <flags...>: every call uses the same daemon and holder.
 lease() {
   local op=$1; shift
-  # exec, so a signal to a background lease call reaches quelor itself.
-  exec "$QUELOR_BIN" lease "$op" ${common[@]+"${common[@]}"} --holder "$HOLDER" "$@"
+  # exec, so a signal to a background lease call reaches quelor itself. A flag in
+  # "$@" comes last, so it wins over the same flag from the command line.
+  exec "$QUELOR_BIN" lease "$op" ${common[@]+"${common[@]}"} "$@" --holder "$HOLDER"
 }
 
 out_file=$(mktemp) || exit 1
@@ -147,10 +149,14 @@ renew_loop() {
     sleep "$RENEW_EVERY" & job=$!
     wait "$job"
     kill -0 $$ 2>/dev/null || exit 0 # the script is gone: let the lease expire
-    lease renew --lease "$lease_id" > /dev/null 2>&1 & job=$!
-    if wait "$job"; then misses=0; continue; fi
-    misses=$((misses + 1))
-    echo "quelor: lease not renewed ($misses in a row)" >&2
+    lease renew --timeout 3s --lease "$lease_id" > /dev/null 2>&1 & job=$!
+    wait "$job"
+    case $? in
+      0) misses=0; continue ;;
+      44) misses=2 ;;
+      *) misses=$((misses + 1)) ;;
+    esac
+    echo "quelor: lease not renewed" >&2
     if [ "$misses" -ge 2 ]; then
       echo "quelor: stopping the command, the slot may be given away" >&2
       kill -TERM -- "-$child" 2>/dev/null
