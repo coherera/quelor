@@ -15,6 +15,7 @@ if [ "$2" = acquire ]; then
 fi
 echo "$*" >> "$STUB_LOG"
 if [ "$2" = renew ] && [ -n "${STUB_RENEW_SLEEP:-}" ]; then exec sleep "$STUB_RENEW_SLEEP"; fi
+if [ "$2" = renew ]; then exit "${STUB_RENEW_EXIT:-0}"; fi
 exit 0
 S
 chmod +x "$QUELOR_BIN"
@@ -82,6 +83,12 @@ for pair in INT:130 TERM:143 HUP:129; do
   check "SIG$sig settles once" "$(grep '^lease settle' "$STUB_LOG")" "lease settle --holder ci --lease L1 --exit-code $want"
   check "SIG$sig leaves no command behind" "$(running 'sleep 7.77')" 0
 done
+
+# Two failed renewals in a row: the slot may go to another job, so the work stops.
+: > "$STUB_LOG"
+STUB_RENEW_EXIT=43 timeout 6 bash "$run" --unit u --demand x=1 -- sleep 7.77 2> /dev/null
+check 'a lost lease stops the command' "exit=$? left=$(running 'sleep 7.77')" 'exit=143 left=0'
+check 'and settles as failed' "$(last)" 'lease settle --holder ci --lease L1 --exit-code 143'
 
 export STUB_RENEW_SLEEP=6.66
 check 'a hung renew does not delay a cancel' "$(cancel TERM 1.7 sleep 8)" 'exit=143 prompt'

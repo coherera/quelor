@@ -52,8 +52,9 @@ code. If Quelor says not now, or cannot answer, the command does not run and the
 exits `$QUELOR_SKIP_EXIT` (default `0`, so the job stays green). It exits `44` on a deny.
 
 While the command runs, the script renews the lease every `$QUELOR_RENEW_EVERY` seconds
-(default `10`). Keep that well under the daemon's `lease_ttl` (default `30s`): when a lease
-expires, its slot goes to the next job.
+(default `10`). When a lease expires its slot goes to the next job, so after two failed
+renewals in a row the script stops the command. Keep the interval under a third of the
+daemon's `lease_ttl` (default `30s`).
 
 Set `QUELOR_URL`, and `QUELOR_TOKEN` if your `quelord` uses holder tokens, as masked CI
 variables.
