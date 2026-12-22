@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from quelor_client import Client, Deferred, Degraded, Denied  # noqa: E402
+from quelor_client import Client, Deferred, Degraded, Denied, QuelorError  # noqa: E402
 
 
 class _Fake(BaseHTTPRequestHandler):
@@ -33,12 +33,22 @@ class _Fake(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(n) or b"{}")
         self.server.seen.append((self.path, body, self.headers.get("Authorization", "")))
-        status, payload = self.server.replies[self.path].pop(0)
+        self._reply()
+
+    def do_GET(self):  # where a followed 302 would land
+        self.server.seen.append((self.path, {}, self.headers.get("Authorization", "")))
+        self._reply()
+
+    def _reply(self):
+        status, payload, headers, stall = self.server.replies[self.path].pop(0)
         raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        for k, v in headers.items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(raw)
+        time.sleep(stall)
 
 
 class FakeDaemon:
@@ -46,12 +56,12 @@ class FakeDaemon:
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), _Fake)
         self.srv.replies = {}
         self.srv.seen = []
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, args=(0.02,), daemon=True).start()
         self.url = "http://127.0.0.1:%d" % self.srv.server_address[1]
         return self
 
-    def reply(self, path, status, payload):
-        self.srv.replies.setdefault(path, []).append((status, payload))
+    def reply(self, path, status, payload, headers=None, stall=0):
+        self.srv.replies.setdefault(path, []).append((status, payload, headers or {}, stall))
 
     @property
     def seen(self):
@@ -173,6 +183,131 @@ class UnitTests(unittest.TestCase):
                 c.acquire(**kw)
         with self.assertRaises(ValueError):
             Client("http://127.0.0.1:1", holder=" ")
+
+
+def _with(**lease):
+    """ADMIT with some lease fields replaced."""
+    return dict(ADMIT, lease=dict(ADMIT["lease"], **lease))
+
+
+class StrictReplyTests(unittest.TestCase):
+    def _acquire(self, status, payload, **kw):
+        with FakeDaemon() as d:
+            d.reply("/v1/lease/acquire", status, payload, **kw)
+            Client(d.url, holder="a", timeout=0.5).acquire("u", {"slots": 1})
+
+    def _held(self, d, **kw):
+        d.reply("/v1/lease/acquire", 200, ADMIT)
+        return Client(d.url, holder="a", **kw).acquire("u", {"slots": 1})
+
+    def test_only_200_admits_and_only_deny_counts_on_401(self):
+        for status, payload in [(201, ADMIT), (202, ADMIT), (203, ADMIT), (401, ADMIT), (401, DEFER),
+                                (401, {"error": "unauthenticated"}), (201, {"verdict": {"kind": "DENY"}})]:
+            with self.subTest(status=status, payload=payload), self.assertRaises(Degraded):
+                self._acquire(status, payload)
+
+    def test_redirects_are_not_followed(self):
+        calls = {
+            "/v1/lease/acquire": lambda c, l: c.acquire("u", {"slots": 1}),
+            "/v1/lease/renew": lambda c, l: l.renew(),
+            "/v1/lease/settle": lambda c, l: l.settle(),
+            "/v1/observe": lambda c, l: c.observe("slots", 429),
+        }
+        for path, call in calls.items():
+            for status in (301, 302, 303, 307, 308):
+                with self.subTest(path=path, status=status), FakeDaemon() as d, FakeDaemon() as other:
+                    lease = self._held(d, token="t0k")
+                    d.reply(path, status, {}, headers={"Location": other.url + "/x"})
+                    other.reply("/x", 200, ADMIT)
+                    with self.assertRaises(Degraded):
+                        call(lease.client, lease)
+                    self.assertEqual(other.seen, [])
+
+    def test_observe_accepts_only_204(self):
+        with FakeDaemon() as d:
+            d.reply("/v1/observe", 204, b"")
+            d.reply("/v1/observe", 202, b"")
+            c = Client(d.url, holder="a")
+            c.observe("slots", 429)
+            with self.assertRaises(Degraded):
+                c.observe("slots", 429)
+
+    def test_bad_lease_id_is_degraded(self):
+        for bad in (None, "", 7, True, ["L1"], "L 1", "L1\n", "\tL1", "L\x00", "L\x7f", "L\u00a0", "L\u2028"):
+            with self.subTest(id=bad), self.assertRaises(Degraded):
+                self._acquire(200, _with(id=bad))
+
+    def test_malformed_lease_fields_are_degraded(self):
+        for field in ({"unit_id": 3}, {"declared": []}, {"declared": "x"}, {"declared": {"slots": "1"}},
+                      {"declared": {"slots": None}}, {"expires_at": 5}, {"expires_at": "soon"}):
+            with self.subTest(field=field), self.assertRaises(Degraded):
+                self._acquire(200, _with(**field))
+
+    def test_renew_must_return_the_same_lease_and_leaves_it_unchanged(self):
+        later = {"expires_at": "2027-01-01T00:00:00Z", "declared": {"slots": 9}}
+        replies = [{"verdict": {"kind": "ADMIT"}},
+                   _with(id="L2", **later),
+                   _with(id=None, **later),
+                   _with(expires_at="2027-01-01T00:00:00Z", declared="x"),
+                   _with(expires_at="soon", declared={"slots": 9})]
+        for payload in replies:
+            with self.subTest(payload=payload), FakeDaemon() as d:
+                lease = self._held(d)
+                before = (lease.id, lease.expires_at, lease.declared)
+                d.reply("/v1/lease/renew", 200, payload)
+                with self.assertRaises(Degraded):
+                    lease.renew()
+                self.assertEqual((lease.id, lease.expires_at, lease.declared), before)
+
+    def test_settled_needs_a_200_for_the_same_lease(self):
+        deny = dict(SETTLED, verdict={"kind": "DENY"})
+        for status, payload, err in [(200, dict(SETTLED, lease_id="L2"), Degraded), (200, {"lease_id": None}, Degraded),
+                                     (201, SETTLED, Degraded), (401, SETTLED, Degraded), (401, deny, Denied)]:
+            with self.subTest(status=status, payload=payload), FakeDaemon() as d:
+                lease = self._held(d)
+                d.reply("/v1/lease/settle", status, payload)
+                with self.assertRaises(err):
+                    lease.settle()
+                self.assertFalse(lease.settled)
+
+    def test_unusable_token_is_refused_without_echoing_it(self):
+        for tok in ("sec ret", "sec\tret", "sec\nret", "sec\x00ret", "sec\x7fret", "secr\u00e9t", "sec\u2028ret"):
+            with self.subTest(tok=tok), self.assertRaises(ValueError) as cm:
+                Client("http://127.0.0.1:1", holder="a", token=tok)
+            self.assertNotIn("sec", str(cm.exception))
+
+    def test_an_echoed_token_never_reaches_exception_text(self):
+        for status, payload in [(500, {"error": "bad s3cr3t"}),
+                                (401, {"verdict": {"kind": "DENY", "reason": "bad s3cr3t"}}),
+                                (200, {"verdict": {"kind": "DENY", "reason": "bad s3cr3t"}}),
+                                (200, {"verdict": {"kind": "DEFER", "reason": "bad s3cr3t"}})]:
+            with self.subTest(status=status, payload=payload), FakeDaemon() as d:
+                d.reply("/v1/lease/acquire", status, payload)
+                with self.assertRaises(QuelorError) as cm:
+                    Client(d.url, holder="a", token="s3cr3t").acquire("u", {"slots": 1})
+                self.assertNotIn("s3cr3t", str(cm.exception))
+                self.assertNotIn("s3cr3t", cm.exception.reason)
+
+    def test_error_body_timeout_or_cut_off_is_degraded(self):
+        for stall in (0, 1.5):
+            for status in (401, 500):
+                with self.subTest(stall=stall, status=status), self.assertRaises(Degraded):
+                    self._acquire(status, b"{", headers={"Content-Length": "100"}, stall=stall)
+
+    def test_deeply_nested_reply_is_degraded(self):
+        deep = b"[" * 500000 + b"]" * 500000
+        for status in (200, 401, 500):
+            with self.subTest(status=status), self.assertRaises(Degraded):
+                self._acquire(status, deep)
+
+    def test_repeated_field_is_degraded(self):
+        ok = json.dumps(ADMIT)
+        for raw in ('{"verdict":{"kind":"DENY"},' + ok[1:],
+                    ok.replace('"kind": "ADMIT"', '"kind": "DENY", "kind": "ADMIT"'),
+                    ok.replace('"id": "L1"', '"id": "L0", "id": "L1"')):
+            for status in (200, 401):
+                with self.subTest(raw=raw, status=status), self.assertRaises(Degraded):
+                    self._acquire(status, raw.encode())
 
 
 def _free_port():

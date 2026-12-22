@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 __all__ = [
     "Client",
@@ -82,8 +82,41 @@ class Degraded(QuelorError):
     """No usable answer from the daemon. Never treat this as an admit."""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A followed redirect would carry the bearer token to another host."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _no_repeats(pairs: list) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("repeated field")
+    return out
+
+
+def _parse_lease(lease: object, dref: str) -> Tuple[str, Dict[str, int], Optional[datetime]]:
+    """Check the id, declared and expires_at of a lease in a reply."""
+    if not isinstance(lease, dict):
+        raise Degraded("admit-without-lease", decision_ref=dref)
+    lid = lease.get("id")
+    if not (isinstance(lid, str) and lid and lid.isprintable() and not any(c.isspace() for c in lid)):
+        raise Degraded("admit-without-lease", decision_ref=dref)
+    declared = {} if lease.get("declared") is None else lease["declared"]
+    expires = lease.get("expires_at")
+    expires_at = _parse_time(expires)
+    if (not isinstance(declared, dict) or any(type(n) is not int for n in declared.values())
+            or (expires is not None and expires_at is None)):
+        raise Degraded("malformed lease", decision_ref=dref)
+    return lid, declared, expires_at
+
+
 def _parse_time(v: Optional[str]) -> Optional[datetime]:
-    if not v:
+    if not v or not isinstance(v, str):
         return None
     s = v.strip()
     if s.endswith("Z"):
@@ -154,6 +187,8 @@ class Client:
         self.url = base
         self.holder = holder.strip()
         self.token = (token if token is not None else os.environ.get("QUELOR_TOKEN", "")).strip()
+        if not all("!" <= c <= "~" for c in self.token):
+            raise ValueError("token must be printable ASCII with no whitespace")
         self.tenant = tenant
         self.timeout = timeout
         self._sleep = _sleep
@@ -161,7 +196,11 @@ class Client:
 
     # -- transport -------------------------------------------------------
 
-    def _post(self, path: str, body: dict) -> dict:
+    def _safe(self, text: object) -> str:
+        """Text for an exception: whatever the peer echoed, without the token."""
+        return str(text).replace(self.token, "***") if self.token else str(text)
+
+    def _send(self, path: str, body: dict) -> Tuple[int, str, bytes]:
         data = json.dumps(body).encode()
         req = urllib.request.Request(self.url + path, data=data, method="POST")
         req.add_header("Content-Type", "application/json")
@@ -169,26 +208,32 @@ class Client:
         if self.token:
             req.add_header("Authorization", "Bearer " + self.token)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read(1 << 20)
-        except urllib.error.HTTPError as e:
-            raw = e.read(1 << 20)
-            if e.code != 401:
-                msg = ""
-                try:
-                    msg = json.loads(raw).get("error", "")
-                except Exception:
-                    pass
-                raise Degraded(f"http {e.code}: {msg or e.reason}") from None
+            try:
+                with _OPENER.open(req, timeout=self.timeout) as resp:
+                    return resp.status, resp.reason, resp.read(1 << 20)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.reason, e.read(1 << 20)
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
-            raise Degraded(f"unreachable: {e}") from None
+            raise Degraded(self._safe(f"unreachable: {e}")) from None
+
+    def _post(self, path: str, body: dict) -> dict:
+        """The body of a 200. A DENY on a 401 raises Denied; all else is Degraded."""
+        status, why, raw = self._send(path, body)
         try:
-            out = json.loads(raw)
-        except ValueError:
-            raise Degraded("unreadable response") from None
+            out = json.loads(raw, object_pairs_hook=_no_repeats)
+        except (ValueError, RecursionError):
+            out = None
         if not isinstance(out, dict):
-            raise Degraded("unreadable response")
-        return out
+            if status == 200:
+                raise Degraded("unreadable response")
+            out = {}
+        if status == 200:
+            return out
+        v = out.get("verdict")
+        if status == 401 and isinstance(v, dict) and v.get("kind") == "DENY":
+            raise Denied(self._safe(v.get("reason", "")), decision_ref=out.get("decision_ref", ""))
+        raise Degraded(self._safe(f"http {status}: {out.get('error') or why}"))
 
     @staticmethod
     def _verdict(out: dict) -> dict:
@@ -198,7 +243,7 @@ class Client:
         return v
 
     def _raise_refusal(self, v: dict, dref: str) -> None:
-        kind, reason = v["kind"], v.get("reason", "")
+        kind, reason = v["kind"], self._safe(v.get("reason", ""))
         if kind in ("DEFER", "SHED"):
             raise Deferred(reason, kind=kind, wake_at=_parse_time(v.get("wake_at")), decision_ref=dref)
         if kind == "DENY":
@@ -236,14 +281,16 @@ class Client:
             dref = out.get("decision_ref", "")
             if v["kind"] == "ADMIT":
                 lease = out.get("lease")
-                if not isinstance(lease, dict) or not lease.get("id"):
-                    raise Degraded("admit-without-lease", decision_ref=dref)
+                lid, declared, expires_at = _parse_lease(lease, dref)
+                unit_id = lease.get("unit_id", unit)
+                if not isinstance(unit_id, str):
+                    raise Degraded("malformed lease", decision_ref=dref)
                 return Lease(
-                    id=lease["id"],
-                    unit_id=lease.get("unit_id", unit),
+                    id=lid,
+                    unit_id=unit_id,
                     holder_id=self.holder,
-                    declared=dict(lease.get("declared") or {}),
-                    expires_at=_parse_time(lease.get("expires_at")),
+                    declared=declared,
+                    expires_at=expires_at,
                     decision_ref=dref,
                     client=self,
                 )
@@ -270,12 +317,14 @@ class Client:
             body["delta"] = {k: int(n) for k, n in delta.items()}
         out = self._post("/v1/lease/renew", body)
         v = self._verdict(out)
+        dref = out.get("decision_ref", "")
         if v["kind"] != "ADMIT":
-            self._raise_refusal(v, out.get("decision_ref", ""))
-        nl = out.get("lease")
-        if isinstance(nl, dict):
-            lease.expires_at = _parse_time(nl.get("expires_at")) or lease.expires_at
-            lease.declared = dict(nl.get("declared") or lease.declared)
+            self._raise_refusal(v, dref)
+        lid, declared, expires_at = _parse_lease(out.get("lease"), dref)
+        if lid != lease.id:
+            raise Degraded("renew answered for another lease", decision_ref=dref)
+        lease.expires_at = expires_at or lease.expires_at
+        lease.declared = declared or lease.declared
         return lease
 
     def settle(self, lease: Lease, *, exit_code: Optional[int] = None, http_status: int = 0,
@@ -291,7 +340,7 @@ class Client:
                 outcome["timed_out"] = True
             body["outcome"] = outcome
         out = self._post("/v1/lease/settle", body)
-        if "lease_id" not in out:
+        if out.get("lease_id") != lease.id:
             raise Degraded("unreadable settle response")
         lease.settled = True
         return out
@@ -301,15 +350,6 @@ class Client:
         body: dict = {"holder_id": self.holder, "resource": resource, "http_status": int(http_status)}
         if retry_after_seconds is not None:
             body["retry_after_seconds"] = float(retry_after_seconds)
-        data = json.dumps(body).encode()
-        req = urllib.request.Request(self.url + "/v1/observe", data=data, method="POST")
-        req.add_header("Content-Type", "application/json")
-        if self.token:
-            req.add_header("Authorization", "Bearer " + self.token)
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout):
-                pass
-        except urllib.error.HTTPError as e:
-            raise Degraded(f"http {e.code}") from None
-        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-            raise Degraded(f"unreachable: {e}") from None
+        status, why, _ = self._send("/v1/observe", body)
+        if status != 204:
+            raise Degraded(self._safe(f"http {status}: {why}"))
