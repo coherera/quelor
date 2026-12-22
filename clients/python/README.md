@@ -59,6 +59,30 @@ Report an upstream 429 so the daemon backs off for every holder:
 The token must be printable ASCII with no whitespace inside it, or `Client`
 raises `ValueError`. Give the daemon's final URL, since redirects are not followed.
 
+## Report provider rate limits
+
+`observe_response` reads a provider's response headers and calls `observe` for
+you, so every holder backs off:
+
+```python
+from quelor_client import observe_response
+
+# status and headers of the provider's response, e.g. e.code and e.headers of a urllib HTTPError
+feedback = observe_response(q, "model_credits", status, headers)
+if feedback and feedback.retry_after_seconds is None:
+    print("limit reported, but the provider gave no usable wait")
+```
+
+It reports a 429 or 503, and a 403 that has `retry-after` or
+`x-ratelimit-remaining: 0` (sent as 429). Anything else returns `None` and sends
+nothing. A GitHub secondary limit that shows only in the response body cannot be
+detected from headers; call `q.observe` yourself.
+
+The wait comes from `retry-after`, else from the latest `x-ratelimit-reset*` or
+`anthropic-ratelimit-*-reset` whose matching `remaining` is 0 or absent. A value
+that is unparsable, not in the future or over 24 hours is ignored. With none
+left, the report is sent without a wait. A failed report raises `Degraded`.
+
 ## Test
 
 ```
