@@ -33,7 +33,7 @@ never treated as admit.
 | Jenkins | recipe below; shared library #104 | recipe here, **open** |
 | Woodpecker, Forgejo Actions | #105 | **open** |
 | Kubernetes Jobs | init-container lease #112 | **open** |
-| Python agent code | [`clients/python`](../clients/python) | in review (#99) |
+| Python agent code | [`clients/python`](../clients/python) | on `main`, not yet in a release |
 | TypeScript agent code | #106 | **open** |
 | LiteLLM | #107 | **open** |
 | LangGraph, OpenAI Agents SDK, Claude Agent SDK | examples #108, #109, #110 | **open** |
