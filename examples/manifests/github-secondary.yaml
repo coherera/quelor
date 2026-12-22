@@ -1,0 +1,11 @@
+# Load with resource_files: [examples/manifests/github-secondary.yaml] in
+# quelord's config when starting it from the repository root.
+# These are example local budgets, not readings of GitHub's remaining capacity.
+resources:
+  - id: github_concurrent
+    capacity_model: lease
+    capacity: 100
+  - id: github_rest_points
+    capacity_model: gcra
+    capacity: 900
+    window: 1m

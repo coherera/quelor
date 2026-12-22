@@ -17,6 +17,10 @@ jobs:
       - run: go build ./...
       - name: Test commit sign-off checker
         run: bash tests/check-dco.sh
+      - name: Test Python client against quelord
+        run: |
+          go build -o "$RUNNER_TEMP/quelord" ./cmd/quelord
+          QUELORD_BIN="$RUNNER_TEMP/quelord" python3 -m unittest discover -s clients/python/tests
       - name: Check offline MCP admission demo
         run: |
           go build -o "$RUNNER_TEMP/quelor" ./cmd/quelor
