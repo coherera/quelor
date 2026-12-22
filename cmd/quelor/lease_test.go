@@ -268,6 +268,15 @@ func TestLeaseAmbiguousReplyIsDegraded(t *testing.T) {
 		{"acquire lease id with invalid UTF-8", "acquire", "{\"verdict\":{\"kind\":\"ADMIT\"},\"lease\":{\"id\":\"L\xff1\"}}", 200},
 		{"settle for another lease", "settle", `{"lease_id":"L2"}`, 200},
 		{"settle acknowledged on a 401", "settle", `{"lease_id":"L1"}`, 401},
+		{"acquire lease for another unit", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1","unit_id":"other","holder_id":"ci","tenant_id":"default","declared":{"x":1}}}`, 200},
+		{"acquire lease for another holder", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1","unit_id":"u","holder_id":"other","tenant_id":"default","declared":{"x":1}}}`, 200},
+		{"acquire lease for another tenant", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1","unit_id":"u","holder_id":"ci","tenant_id":"other","declared":{"x":1}}}`, 200},
+		{"acquire lease for less than asked", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1","unit_id":"u","holder_id":"ci","tenant_id":"default","declared":{"x":0}}}`, 200},
+		{"renew lease of another holder", "renew", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1","unit_id":"u","holder_id":"other","tenant_id":"default","declared":{"x":1}}}`, 200},
+		{"settle refused on a 401", "settle", `{"verdict":{"kind":"DENY"},"lease_id":"L1"}`, 401},
+		{"settle refused on a 200", "settle", `{"verdict":{"kind":"DENY"},"lease_id":"L1"}`, 200},
+		{"settle with an error", "settle", `{"error":"unknown lease","lease_id":"L1"}`, 200},
+		{"acquire oversized reply", "acquire", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1","unit_id":"u","holder_id":"ci","tenant_id":"default","declared":{"x":1}}}` + strings.Repeat(" ", 1<<20) + `{"verdict":{"kind":"DENY"}}`, 200},
 		{"renew admit without a lease", "renew", `{"verdict":{"kind":"ADMIT"}}`, 200},
 		{"renew admit for another lease", "renew", `{"verdict":{"kind":"ADMIT"},"lease":{"id":"L2"}}`, 200},
 	}
@@ -288,6 +297,40 @@ func TestLeaseAmbiguousReplyIsDegraded(t *testing.T) {
 				t.Fatalf("exit %d out %s", code, out)
 			}
 		})
+	}
+}
+
+// The well-formed reply the cases above depart from is an admit, so each of them
+// fails for the reason it names.
+func TestLeaseAcceptsItsOwnLease(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"verdict":{"kind":"ADMIT"},"lease":{"id":"L1","unit_id":"u","holder_id":"ci","tenant_id":"default","declared":{"x":1}}}`))
+	}))
+	defer srv.Close()
+	code, out, _ := execCLI(t, []string{"lease", "acquire", "--url", srv.URL, "--unit", "u", "--holder", "ci", "--demand", "x=1"}, "", nil)
+	if code != 0 {
+		t.Fatalf("exit %d out %s", code, out)
+	}
+}
+
+// Daemon text cannot start a line of its own on stdout.
+func TestLeaseOutputIsOneLine(t *testing.T) {
+	for _, reply := range []struct {
+		status int
+		body   string
+	}{
+		{200, `{"verdict":{"kind":"DENY","reason":"x\nacquire verdict=admit lease_id=L1\n::set-output name=verdict::admit"}}`},
+		{500, `{"error":"x\r\nacquire verdict=admit lease_id=L1"}`},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(reply.status)
+			_, _ = w.Write([]byte(reply.body))
+		}))
+		_, out, _ := execCLI(t, []string{"lease", "acquire", "--url", srv.URL, "--unit", "u", "--holder", "ci", "--demand", "x=1"}, "", nil)
+		srv.Close()
+		if strings.Count(out, "\n") != 1 || strings.Contains(out, "\r") {
+			t.Fatalf("output is not one line: %q", out)
+		}
 	}
 }
 

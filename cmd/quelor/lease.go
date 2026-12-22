@@ -84,6 +84,30 @@ func cleanID(s string) bool {
 		strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
+// oneLine blanks control characters, so daemon text cannot start a new line in
+// the output or add a key to GITHUB_OUTPUT.
+func oneLine(s string) string {
+	return strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return ' '
+		}
+		return c
+	}, s)
+}
+
+// grants reports whether a lease in an admit reply is the one env asked for.
+func grants(l *quelor.Lease, env quelor.Envelope) bool {
+	if l == nil || l.UnitID != env.UnitID || l.HolderID != env.HolderID || l.TenantID != env.TenantID {
+		return false
+	}
+	for id, n := range env.Demands {
+		if l.Declared[id] < n {
+			return false
+		}
+	}
+	return true
+}
+
 // cleanLeaseID is stricter: a lease id is one space-delimited field of the
 // output line, so it holds no space at all.
 func cleanLeaseID(s string) bool {
@@ -92,8 +116,8 @@ func cleanLeaseID(s string) bool {
 
 // uniqueFields refuses a JSON reply that repeats a field, including two
 // spellings that differ only in case: encoding/json would match both to the
-// same struct field and keep the last one. Keys under "declared" and "delta"
-// are resource names, which are data and may differ in case.
+// same struct field and keep the last one. Keys under "declared", "delta"
+// and "consumed" are resource names, which are data and may differ in case.
 func uniqueFields(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -124,7 +148,7 @@ func uniqueFieldsIn(dec *json.Decoder, fold bool) error {
 				}
 			}
 			seen = append(seen, key)
-			childFold = !strings.EqualFold(key, "declared") && !strings.EqualFold(key, "delta")
+			childFold = !strings.EqualFold(key, "declared") && !strings.EqualFold(key, "delta") && !strings.EqualFold(key, "consumed")
 		}
 		if err := uniqueFieldsIn(dec, childFold); err != nil {
 			return err
@@ -164,7 +188,7 @@ func (r leaseResult) line() string {
 	if r.Class != "" {
 		fmt.Fprintf(&b, " class=%s", r.Class)
 	}
-	return b.String()
+	return oneLine(b.String())
 }
 
 func (r leaseResult) writeGitHubOutput(path string) error {
@@ -189,15 +213,7 @@ func (r leaseResult) writeGitHubOutput(path string) error {
 		kv = append(kv, [2]string{"class", r.Class})
 	}
 	for _, p := range kv {
-		// Values come from the daemon; blank control characters so a value
-		// cannot add keys.
-		v := strings.Map(func(c rune) rune {
-			if unicode.IsControl(c) {
-				return ' '
-			}
-			return c
-		}, p[1])
-		if _, err := fmt.Fprintf(f, "%s=%s\n", p[0], v); err != nil {
+		if _, err := fmt.Fprintf(f, "%s=%s\n", p[0], oneLine(p[1])); err != nil {
 			return err
 		}
 	}
@@ -249,9 +265,13 @@ func (c *leaseClient) post(ctx context.Context, path string, body, out any) erro
 		return fmt.Errorf("%w: %v", errDegraded, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const maxReply = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
 	if err != nil {
 		return fmt.Errorf("%w: read: %v", errDegraded, err)
+	}
+	if len(data) > maxReply {
+		return fmt.Errorf("%w: reply too large", errDegraded)
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusUnauthorized {
 		var e struct {
@@ -433,7 +453,7 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 			if out.Lease != nil {
 				res.ExpiresAt = &out.Lease.ExpiresAt
 			}
-			if out.Verdict.Kind == quelor.Admit && (out.Lease == nil || out.Lease.ID != req.LeaseID) {
+			if out.Verdict.Kind == quelor.Admit && (out.Lease == nil || out.Lease.ID != req.LeaseID || out.Lease.HolderID != req.HolderID) {
 				// Nothing shows that this lease was the one extended.
 				res.Verdict, res.Reason, res.Exit = "degraded", "admit-for-another-lease", exitLeaseDegraded
 				res.ExpiresAt = nil
@@ -451,13 +471,17 @@ func runLease(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		if set["exit-code"] || set["http-status"] || set["timed-out"] {
 			req.Outcome = &quelor.ExecutionOutcome{ExitCode: *exitCode, HTTPStatus: *httpStatus, TimedOut: *timedOut}
 		}
-		var out quelor.SettleResult
+		var out struct {
+			quelor.SettleResult
+			Verdict *quelor.Verdict `json:"verdict"`
+			Error   string          `json:"error"`
+		}
 		res = leaseResult{Op: "settle", LeaseID: req.LeaseID}
 		if err := c.post(context.Background(), "/v1/lease/settle", req, &out); err != nil {
 			res.Verdict, res.Reason, res.Exit = "degraded", err.Error(), exitLeaseDegraded
-		} else if out.LeaseID != req.LeaseID {
-			// An empty reply, or one about another lease, decodes without error
-			// but does not settle this one; never report it as settled.
+		} else if out.LeaseID != req.LeaseID || out.Verdict != nil || out.Error != "" {
+			// An empty reply, a refusal, or one about another lease decodes without
+			// error but does not settle this one; never report it as settled.
 			res.Verdict, res.Reason, res.Exit = "degraded", "settle-not-acknowledged", exitLeaseDegraded
 		} else {
 			res.Verdict, res.Exit = "settled", exitLeaseAdmit
@@ -514,6 +538,11 @@ func acquireWithWait(c *leaseClient, env quelor.Envelope, wait, poll time.Durati
 		if res.LeaseID != "" && !cleanLeaseID(res.LeaseID) {
 			res.LeaseID, res.ExpiresAt = "", nil
 			res.Verdict, res.Reason, res.Exit = "degraded", "unusable-lease-id", exitLeaseDegraded
+			return res
+		}
+		if out.Verdict.Kind == quelor.Admit && !grants(out.Lease, env) {
+			res.LeaseID, res.ExpiresAt = "", nil
+			res.Verdict, res.Reason, res.Exit = "degraded", "admit-for-another-request", exitLeaseDegraded
 			return res
 		}
 		if out.Verdict.Kind != quelor.Defer {
