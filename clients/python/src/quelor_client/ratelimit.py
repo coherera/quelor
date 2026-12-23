@@ -81,9 +81,10 @@ def observe_response(client: Client, resource: str, status: int,
     """Call ``client.observe`` if a provider response says we hit a limit.
 
     A limit is a 429, a 503, or a 403 with ``retry-after`` or
-    ``x-ratelimit-remaining: 0`` (GitHub), which is reported as 429 because
-    the daemon does not back off on 403. Returns None, having sent nothing,
-    for any other response. Raises ``Degraded`` if the report fails.
+    ``x-ratelimit-remaining`` that is 0 or unreadable (GitHub), which is
+    reported as 429 because the daemon does not back off on 403. Returns None,
+    having sent nothing, for any other response. Raises ``Degraded`` if the
+    report fails.
 
     A limit is always reported. Where headers conflict or are unclear, the
     longest wait that can be read is sent.
@@ -96,21 +97,22 @@ def observe_response(client: Client, resource: str, status: int,
 
     def read(name, parse):
         values = [parse(v, now) for v in found.get(name, ())]
-        if None in values:
+        if None in values and name not in unread:
             unread.append(name)
         return values
 
-    if status == 403 and ("retry-after" in found or True in read("x-ratelimit-remaining", _spent)):
-        status = 429
+    if isinstance(status, bool) or not isinstance(status, int):
+        raise ValueError("status must be an int, got %r" % (status,))
+    if status == 403:
+        left = read("x-ratelimit-remaining", _spent)
+        if "retry-after" in found or True in left or None in left:
+            status = 429
     if status not in (429, 503):
         return None
 
-    unread.clear()
     waits = [w for w in read("retry-after", _retry_after) if w]
     if not waits:
         for name in _RESETS:
-            if name not in found:
-                continue
             # Skip a limit only when every count we got says it has quota left.
             left = read(name.replace("reset", "remaining"), _spent)
             if not left or True in left or None in left:

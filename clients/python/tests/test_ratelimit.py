@@ -89,6 +89,19 @@ class ObserveResponseTests(unittest.TestCase):
             self.check(429, {"x-ratelimit-remaining": bad, "x-ratelimit-reset": "30"}, 30.0,
                        unread=("x-ratelimit-remaining",))
 
+    def test_a_403_with_an_unreadable_remaining_is_reported(self):
+        for bad in ("none", "", "0e0", "-0", "0,", "\u0660"):
+            self.check(403, {"x-ratelimit-remaining": bad, "x-ratelimit-reset": "30"}, 30.0, 429,
+                       unread=("x-ratelimit-remaining",))
+            self.check(403, {"x-ratelimit-remaining": bad}, None, 429, unread=("x-ratelimit-remaining",))
+
+    def test_a_status_that_is_not_an_int_is_refused(self):
+        for status in ("429", 429.0, None, True):
+            with self.subTest(status=status), FakeDaemon() as d:
+                with self.assertRaises(ValueError):
+                    observe_response(Client(d.url, holder="a"), "api", status, {})
+                self.assertEqual(d.seen, [])
+
     def test_nothing_usable_is_reported_not_guessed(self):
         self.check(429, {}, None)
         self.check(503, {}, None)
