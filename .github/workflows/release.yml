@@ -23,22 +23,26 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Verify the published signature
-        # Download what users get and check it with the command in SECURITY.md.
-        # A failure here stops the major tag from moving to this release.
+          # A release candidate and its stable release can be the same commit.
+          # Without this, goreleaser picks one of the two tags by itself.
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+      - name: Verify the draft, then publish it
+        # Download the files and check them the way SECURITY.md tells users to.
+        # If this fails, the release stays a draft and the major tag does not move.
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/published"
-          cd "$RUNNER_TEMP/published"
+          mkdir "$RUNNER_TEMP/draft"
+          cd "$RUNNER_TEMP/draft"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
           cosign verify-blob checksums.txt \
             --bundle checksums.txt.sigstore.json \
             --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           sha256sum --check --strict checksums.txt
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
       - name: Move major tag
         # Quickstart pins `uses: coherera/quelor@v0`, so the floating major tag
         # must follow every stable release. Prereleases (v0.2.0-rc.1) are skipped.

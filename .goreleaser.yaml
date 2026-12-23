@@ -54,5 +54,6 @@ signs:
 changelog:
   sort: asc
 release:
-  draft: false
+  draft: true # release.yml verifies the draft, then publishes it
+  replace_existing_draft: true # so a failed run can be started again
   prerelease: auto # a tag like v1.2.3-rc.1 must not become the latest release

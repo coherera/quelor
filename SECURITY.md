@@ -30,12 +30,13 @@ curl -fsSLO "$BASE/checksums.txt.sigstore.json"
 cosign verify-blob checksums.txt \
   --bundle checksums.txt.sigstore.json \
   --certificate-identity "https://github.com/coherera/quelor/.github/workflows/release.yml@refs/tags/$TAG" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-sha256sum --check --ignore-missing checksums.txt
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com &&
+  sha256sum --check --ignore-missing checksums.txt
 ```
 
-Both commands must succeed. On macOS use `shasum -a 256` in place of
-`sha256sum`. The GitHub Action checks the SHA-256 of the binary it downloads but
+You must see `Verified OK` from cosign, then `OK` for your file. If the first
+check fails, the second does not run. On macOS, set `FILE` to a `darwin` archive
+and use `shasum -a 256` in place of `sha256sum`. The GitHub Action checks the SHA-256 of the binary it downloads but
 does not check the signature.
 
 ## Scope notes
