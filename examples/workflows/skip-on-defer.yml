@@ -1,0 +1,40 @@
+# For production, pin an Action commit that includes decision and reset.
+name: Skip API-heavy job when deferred
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      decision: ${{ steps.gate.outputs.decision }}
+    steps:
+      - name: Check the GitHub API budget
+        id: gate
+        uses: coherera/quelor@main
+        with:
+          resource: github_api
+          need: '300'
+          optional: 'true'
+
+      - name: Explain why the API-heavy job was skipped
+        if: steps.gate.outputs.decision != 'admit'
+        env:
+          DECISION: ${{ steps.gate.outputs.decision }}
+          REMAINING: ${{ steps.gate.outputs.remaining }}
+          RESET: ${{ steps.gate.outputs.reset }}
+        run: |
+          printf 'Skipped API job: decision=%s, remaining=%s, reset=%s\n' \
+            "$DECISION" "${REMAINING:-unknown}" "${RESET:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+
+  api-heavy:
+    needs: gate
+    if: needs.gate.outputs.decision == 'admit'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run the work (replace with your API-heavy command)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --paginate "repos/$GITHUB_REPOSITORY/releases" > /dev/null
