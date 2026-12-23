@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import re
-from datetime import timezone
 from email.utils import parsedate_to_datetime
-from typing import Mapping, NamedTuple, Optional
+from typing import Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from . import Client, _parse_time
 
@@ -21,58 +20,60 @@ _RESETS = (
     "anthropic-ratelimit-output-tokens-reset",
 )
 _NUMBER = re.compile(r"\d+(\.\d+)?", re.ASCII)
-_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)", re.ASCII)  # OpenAI: "6m0s", "20ms"
-_UNITS = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
+_COUNT = re.compile(r"\+?\d+(\.\d+)?", re.ASCII)
+_HTTP_DATE = re.compile(r"[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT", re.ASCII)
+_N = r"(\d+(?:\.\d+)?)"
+_DURATION = re.compile(rf"(?:{_N}h)?(?:{_N}m)?(?:{_N}s)?(?:{_N}ms)?", re.ASCII)  # OpenAI: "6m0s", "20ms"
+_UNITS = (3600.0, 60.0, 1.0, 0.001)
 
 
 class Feedback(NamedTuple):
-    """What was reported. ``retry_after_seconds`` is None if no wait was sent."""
+    """What was reported.
+
+    ``retry_after_seconds`` is None if no wait was sent. ``unread`` names the
+    rate-limit headers that were present but could not be read.
+    """
 
     retry_after_seconds: Optional[float]
+    unread: Tuple[str, ...] = ()
 
 
-def _usable(seconds: float) -> Optional[float]:
-    """A wait the daemon acts on: above zero, at most its maximum."""
-    seconds = round(seconds, 6)
-    return seconds if 0 < seconds <= _MAX_WAIT else None
+def _clamp(seconds: float) -> float:
+    """0 if the time has passed; a wait over the daemon's maximum becomes the maximum."""
+    return round(min(max(seconds, 0.0), _MAX_WAIT), 6)
 
 
 def _retry_after(value: str, now: float) -> Optional[float]:
-    """Delay seconds or an HTTP-date."""
+    """Delay seconds or an HTTP-date. None if unreadable."""
     if _NUMBER.fullmatch(value):
-        return _usable(float(value))
+        return _clamp(float(value))
+    if not _HTTP_DATE.fullmatch(value):
+        return None
     try:
-        when = parsedate_to_datetime(value)
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        return _usable(when.timestamp() - now)
+        return _clamp(parsedate_to_datetime(value).timestamp() - now)
     except (TypeError, ValueError, OverflowError):
         return None
 
 
 def _reset(value: str, now: float) -> Optional[float]:
-    """Unix time (GitHub), seconds, a duration (OpenAI) or RFC 3339 (Anthropic)."""
+    """Unix time (GitHub), seconds, a duration (OpenAI) or RFC 3339 (Anthropic). None if unreadable."""
     if _NUMBER.fullmatch(value):
         n = float(value)
-        return _usable(n - now if n >= 1e9 else n)
-    if _PART.sub("", value) == "":
-        return _usable(sum(float(n) * _UNITS[u] for n, u in _PART.findall(value)))
+        if n >= 1e11:  # not seconds: a millisecond epoch would read as a wait of centuries
+            return None
+        return _clamp(n - now if n >= 1e9 else n)
+    parts = _DURATION.fullmatch(value)
+    if value and parts:
+        return _clamp(sum(float(n) * u for n, u in zip(parts.groups(), _UNITS) if n))
     when = _parse_time(value)
     if when is None or when.tzinfo is None:
         return None
-    return _usable(when.timestamp() - now)
+    return _clamp(when.timestamp() - now)
 
 
-def _wait(headers: Mapping[str, str], now: float) -> Optional[float]:
-    wait = _retry_after(headers.get("retry-after", ""), now)
-    if wait is not None:
-        return wait
-    waits = []
-    for name in _RESETS:
-        # A limit with quota left is not the one that refused the call.
-        if headers.get(name.replace("reset", "remaining"), "0") == "0":
-            waits.append(_reset(headers.get(name, ""), now))
-    return max((w for w in waits if w is not None), default=None)
+def _spent(value: str, _now: float) -> Optional[bool]:
+    """Whether a remaining count is zero. None if unreadable."""
+    return float(value) == 0 if _COUNT.fullmatch(value) else None
 
 
 def observe_response(client: Client, resource: str, status: int,
@@ -83,12 +84,37 @@ def observe_response(client: Client, resource: str, status: int,
     ``x-ratelimit-remaining: 0`` (GitHub), which is reported as 429 because
     the daemon does not back off on 403. Returns None, having sent nothing,
     for any other response. Raises ``Degraded`` if the report fails.
+
+    A limit is always reported. Where headers conflict or are unclear, the
+    longest wait that can be read is sent.
     """
-    found = {str(k).lower(): str(v).strip() for k, v in headers.items()}
-    if status == 403 and ("retry-after" in found or found.get("x-ratelimit-remaining") == "0"):
+    found: Dict[str, List[str]] = {}
+    for k, v in headers.items():  # an email.message.Message yields a repeated header once per value
+        found.setdefault(str(k).lower(), []).append(str(v).strip())
+    now = client._now()
+    unread = []
+
+    def read(name, parse):
+        values = [parse(v, now) for v in found.get(name, ())]
+        if None in values:
+            unread.append(name)
+        return values
+
+    if status == 403 and ("retry-after" in found or True in read("x-ratelimit-remaining", _spent)):
         status = 429
     if status not in (429, 503):
         return None
-    wait = _wait(found, client._now())
+
+    unread.clear()
+    waits = [w for w in read("retry-after", _retry_after) if w]
+    if not waits:
+        for name in _RESETS:
+            if name not in found:
+                continue
+            # Skip a limit only when every count we got says it has quota left.
+            left = read(name.replace("reset", "remaining"), _spent)
+            if not left or True in left or None in left:
+                waits += [w for w in read(name, _reset) if w]
+    wait = max(waits, default=None)
     client.observe(resource, status, retry_after_seconds=wait)
-    return Feedback(wait)
+    return Feedback(wait, tuple(unread))

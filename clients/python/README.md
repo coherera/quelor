@@ -79,9 +79,13 @@ nothing. A GitHub secondary limit that shows only in the response body cannot be
 detected from headers; call `q.observe` yourself.
 
 The wait comes from `retry-after`, else from the latest `x-ratelimit-reset*` or
-`anthropic-ratelimit-*-reset` whose matching `remaining` is 0 or absent. A value
-that is unparsable, not in the future or over 24 hours is ignored. With none
-left, the report is sent without a wait. A failed report raises `Degraded`.
+`anthropic-ratelimit-*-reset`, skipping a limit that says it has quota left. If a
+header is repeated with different values, the longest wait is used. A wait over 24
+hours is sent as 24 hours, the most the daemon accepts.
+
+A limit is always reported, even when no wait can be read. `feedback.unread`
+names the headers that were present but could not be read. A failed report raises
+`Degraded`.
 
 ## Test
 

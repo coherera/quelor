@@ -9,6 +9,7 @@ OpenAI: https://platform.openai.com/docs/guides/rate-limits
 import unittest
 import urllib.error
 import urllib.request
+from email.message import Message
 
 from test_client import FakeDaemon  # also puts src/ on sys.path
 
@@ -19,7 +20,7 @@ IN_60S = "2023-11-14T22:14:20Z"
 
 
 class ObserveResponseTests(unittest.TestCase):
-    def check(self, status, headers, wait, sent_status=None):
+    def check(self, status, headers, wait, sent_status=None, unread=()):
         """A limit is reported once, with exactly this wait (None: no wait sent)."""
         with self.subTest(status=status, headers=headers), FakeDaemon() as d:
             d.reply("/v1/observe", 204, b"")
@@ -28,7 +29,7 @@ class ObserveResponseTests(unittest.TestCase):
             if wait is not None:
                 body["retry_after_seconds"] = wait
             self.assertEqual([(p, b) for p, b, _ in d.seen], [("/v1/observe", body)])
-            self.assertEqual(got, Feedback(wait))
+            self.assertEqual(got, Feedback(wait, unread))
 
     def test_provider_shapes(self):
         self.check(429, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(NOW) + 30)}, 30.0)
@@ -52,17 +53,49 @@ class ObserveResponseTests(unittest.TestCase):
     def test_retry_after_http_date(self):
         self.check(429, {"Retry-After": "Tue, 14 Nov 2023 22:15:20 GMT"}, 120.0)
 
-    def test_unusable_retry_after_falls_through_to_reset(self):
-        for bad in ("soon", "", "-5", "inf", "nan", "1e3", "1_000", "9" * 400, "86401", "0", IN_60S,
-                    "Tue, 14 Nov 2023 22:00:00 GMT"):
-            self.check(429, {"retry-after": bad, "x-ratelimit-reset": "45"}, 45.0)
+    def test_retry_after_without_a_wait_falls_through_to_reset(self):
+        for past in ("0", "Tue, 14 Nov 2023 22:00:00 GMT"):
+            self.check(429, {"retry-after": past, "x-ratelimit-reset": "45"}, 45.0)
+        for bad in ("soon", "", "-5", "inf", "nan", "1e3", "1_000", "5, 3600", IN_60S,
+                    "Tue, 14 Nov 2023 22:15:20 +0000 garbage", "Tue, 99 Nov 2023 22:15:20 GMT"):
+            self.check(429, {"retry-after": bad, "x-ratelimit-reset": "45"}, 45.0, unread=("retry-after",))
+            self.check(429, {"retry-after": bad}, None, unread=("retry-after",))
+
+    def test_a_wait_over_the_maximum_is_sent_as_the_maximum(self):
+        for name, raw in (("retry-after", "86401"), ("retry-after", "9" * 400), ("retry-after", "Tue, 21 Nov 2023 22:15:20 GMT"),
+                          ("x-ratelimit-reset", "25h"), ("x-ratelimit-reset", str(int(NOW) + 90000))):
+            self.check(429, {name: raw, "x-ratelimit-reset-tokens": "5"}, 86400.0)
+
+    def test_conflicting_headers_never_shorten_the_wait(self):
+        for one, two in (("3600", "1"), ("1", "3600")):
+            self.check(429, {"Retry-After": one, "retry-after": two}, 3600.0)
+            repeated = Message()
+            repeated["Retry-After"] = one
+            repeated["Retry-After"] = two
+            self.check(429, repeated, 3600.0)
+        self.check(429, {"Retry-After": "7", "retry-after": "soon"}, 7.0, unread=("retry-after",))
+        for one, two in (("0", "50"), ("50", "0")):
+            both = {"X-RateLimit-Remaining": one, "x-ratelimit-remaining": two}
+            self.check(429, dict(both, **{"x-ratelimit-reset": "30"}), 30.0)
+            self.check(403, dict(both, **{"x-ratelimit-reset": "30"}), 30.0, 429)
+
+    def test_any_spelling_of_zero_is_exhausted(self):
+        for zero in ("0", "00", "0.0", "+0"):
+            self.check(429, {"x-ratelimit-remaining": zero, "x-ratelimit-reset": "3000"}, 3000.0)
+            self.check(403, {"x-ratelimit-remaining": zero}, None, 429)
+
+    def test_an_unreadable_remaining_keeps_its_reset(self):
+        for bad in ("none", "", "-1"):
+            self.check(429, {"x-ratelimit-remaining": bad, "x-ratelimit-reset": "30"}, 30.0,
+                       unread=("x-ratelimit-remaining",))
 
     def test_nothing_usable_is_reported_not_guessed(self):
         self.check(429, {}, None)
         self.check(503, {}, None)
-        # Past, over the daemon's 24h maximum (also a millisecond epoch), no time zone.
-        for bad in ("bogus", "-1", "inf", "nan", "1699999999", "1700000000000", "25h", "2023-11-14T22:14:20"):
-            self.check(429, {"x-ratelimit-reset": bad}, None)
+        self.check(429, {"x-ratelimit-reset": "1699999999"}, None)  # past
+        # Not a wait, a millisecond epoch, no time zone, units out of order or repeated.
+        for bad in ("bogus", "", "-1", "inf", "nan", "1700000000000", "2023-11-14T22:14:20", "3s1h", "1m1m"):
+            self.check(429, {"x-ratelimit-reset": bad}, None, unread=("x-ratelimit-reset",))
 
     def test_rate_limit_403_is_reported_as_429(self):
         self.check(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(NOW) + 90)}, 90.0, 429)
