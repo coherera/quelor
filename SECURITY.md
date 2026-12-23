@@ -12,6 +12,32 @@ within 90 days of triage.
 
 The latest minor release receives security fixes while Quelor is pre-1.0.
 
+## Verify a download
+
+Releases from v0.3.0 on are signed. The release workflow signs `checksums.txt`
+with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
+(version 3 or later). That file lists the SHA-256 of every archive and of its
+SBOM (`<archive>.sbom.json`). To check a download on Linux:
+
+```bash
+TAG=v0.3.0
+FILE=quelor_linux_amd64.tar.gz
+BASE="https://github.com/coherera/quelor/releases/download/$TAG"
+curl -fsSLO "$BASE/$FILE"
+curl -fsSLO "$BASE/checksums.txt"
+curl -fsSLO "$BASE/checksums.txt.sigstore.json"
+
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/coherera/quelor/.github/workflows/release.yml@refs/tags/$TAG" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --check --ignore-missing checksums.txt
+```
+
+Both commands must succeed. On macOS use `shasum -a 256` in place of
+`sha256sum`. The GitHub Action checks the SHA-256 of the binary it downloads but
+does not check the signature.
+
 ## Scope notes
 
 * `quelord` authenticates holders with a shared or per-holder token. Run it

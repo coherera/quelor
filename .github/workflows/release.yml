@@ -4,6 +4,7 @@ on:
     tags: ['v*.*.*']
 permissions:
   contents: write
+  id-token: write # keyless signing
 jobs:
   goreleaser:
     runs-on: ubuntu-latest
@@ -14,12 +15,30 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: '~> v2'
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the published signature
+        # Download what users get and check it with the command in SECURITY.md.
+        # A failure here stops the major tag from moving to this release.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/published"
+          cd "$RUNNER_TEMP/published"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
+          cosign verify-blob checksums.txt \
+            --bundle checksums.txt.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          sha256sum --check --strict checksums.txt
       - name: Move major tag
         # Quickstart pins `uses: coherera/quelor@v0`, so the floating major tag
         # must follow every stable release. Prereleases (v0.2.0-rc.1) are skipped.
