@@ -20,6 +20,8 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Check offline admission cases
         run: bash tests/action/admit_test.sh scripts/admit-action.sh
+      - name: Check offline classification cases
+        run: bash tests/action/classify_test.sh scripts/classify-action.sh
       - name: Use the action itself
         id: gate
         uses: ./
@@ -46,7 +48,37 @@ jobs:
         with:
           command: classify
           http-status: '429'
-      - name: Failure class is exported
+      - name: Classify a timed-out execution
+        id: timeout
+        uses: ./
+        with:
+          command: classify
+          exit-code: '1'
+          timed-out: 'true'
+      - name: Write an execution log
+        run: echo 'API rate limit exceeded' > "$RUNNER_TEMP/execution.log"
+      - name: Classify an execution log
+        id: log
+        uses: ./
+        with:
+          command: classify
+          exit-code: '1'
+          log-file: ${{ runner.temp }}/execution.log
+      - name: Reject an unknown command
+        id: invalid
+        continue-on-error: true
+        uses: ./
+        with:
+          command: clasify
+      - name: Failure classes are exported and bad input fails
         env:
-          FAILURE_CLASS: ${{ steps.classify.outputs.failure_class }}
-        run: test "$FAILURE_CLASS" = resource-exhausted
+          HTTP: ${{ steps.classify.outputs.failure_class }}
+          TIMEOUT: ${{ steps.timeout.outputs.failure_class }}
+          LOG: ${{ steps.log.outputs.failure_class }}
+          INVALID: ${{ steps.invalid.outcome }}
+        run: |
+          echo "http=$HTTP timeout=$TIMEOUT log=$LOG invalid=$INVALID"
+          test "$HTTP" = resource-exhausted
+          test "$TIMEOUT" = resource-exhausted
+          test "$LOG" = resource-exhausted
+          test "$INVALID" = failure

@@ -74,7 +74,8 @@ Exit codes are as in "Try it in 2 minutes" above. The Action keeps the existing 
 **Verdict names.** The engine's lease verdicts (`ADMIT`, `DEFER`, `SHED`, `DENY`; [docs/architecture.md](docs/architecture.md)) and the Action/CLI verdicts (`admit`, `defer`, `degraded`) are separate vocabularies, because the CLI does not run the engine. `admit` and `defer` mean what `ADMIT` and `DEFER` mean; `degraded` is a refusal of a required demand or an unknown reading and has no exact engine twin (closest: `DENY`). `SHED` (dropped by coalescing) exists only in the engine.
 
 To classify a completed execution, set `command: classify` and supply its
-`exit-code`, `http-status`, `timed-out` or `log-file` as appropriate:
+`exit-code`, `http-status`, `timed-out` or `log-file` as appropriate. The step fails if
+`timed-out` is anything other than `true` or `false`.
 
 ```yaml
 - name: Classify the execution
