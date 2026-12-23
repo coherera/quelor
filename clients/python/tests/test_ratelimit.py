@@ -114,9 +114,24 @@ class ObserveResponseTests(unittest.TestCase):
         self.check(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(NOW) + 90)}, 90.0, 429)
         self.check(403, {"retry-after": "60", "x-ratelimit-remaining": "4999"}, 60.0, 429)
 
+    def test_a_403_with_any_exhausted_limit_is_reported(self):
+        for name in ("x-ratelimit-remaining-requests", "x-ratelimit-remaining-tokens",
+                     "anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-tokens-remaining",
+                     "anthropic-ratelimit-input-tokens-remaining", "anthropic-ratelimit-output-tokens-remaining"):
+            self.check(403, {name: "0"}, None, 429)
+            self.check(403, {name: "none"}, None, 429, unread=(name,))
+        self.check(403, {"x-ratelimit-remaining-requests": "59", "x-ratelimit-reset-requests": "1s",
+                         "x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "6m0s"}, 360.0, 429)
+
+    def test_padding_around_a_header_is_ignored(self):
+        self.check(403, {"x-ratelimit-remaining ": " 0"}, None, 429)
+        self.check(403, {"Retry-After\t": " 60 "}, 60.0, 429)
+        self.check(429, {" retry-after": "60", "retry-after": "5"}, 60.0)
+
     def test_non_limits_send_nothing(self):
         for status, headers in ((200, {"retry-after": "5", "x-ratelimit-remaining": "0"}), (500, {}),
-                                (403, {}), (403, {"x-ratelimit-remaining": "4999", "x-ratelimit-reset": "60"})):
+                                (403, {}), (403, {"x-ratelimit-remaining": "4999", "x-ratelimit-reset": "60"}),
+                                (403, {"x-ratelimit-remaining-requests": "59", "x-ratelimit-remaining-tokens": "900"})):
             with self.subTest(status=status, headers=headers), FakeDaemon() as d:
                 self.assertIsNone(observe_response(Client(d.url, holder="a"), "api", status, headers))
                 self.assertEqual(d.seen, [])

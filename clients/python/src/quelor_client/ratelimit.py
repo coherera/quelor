@@ -19,6 +19,7 @@ _RESETS = (
     "anthropic-ratelimit-input-tokens-reset",
     "anthropic-ratelimit-output-tokens-reset",
 )
+_REMAINING = tuple(name.replace("reset", "remaining") for name in _RESETS)
 _NUMBER = re.compile(r"\d+(\.\d+)?", re.ASCII)
 _COUNT = re.compile(r"\+?\d+(\.\d+)?", re.ASCII)
 _HTTP_DATE = re.compile(r"[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT", re.ASCII)
@@ -80,18 +81,22 @@ def observe_response(client: Client, resource: str, status: int,
                      headers: Mapping[str, str]) -> Optional[Feedback]:
     """Call ``client.observe`` if a provider response says we hit a limit.
 
-    A limit is a 429, a 503, or a 403 with ``retry-after`` or
-    ``x-ratelimit-remaining`` that is 0 or unreadable (GitHub), which is
-    reported as 429 because the daemon does not back off on 403. Returns None,
-    having sent nothing, for any other response. Raises ``Degraded`` if the
-    report fails.
+    A limit is a 429, a 503, or a 403 with ``retry-after`` or a remaining count
+    that is 0 or unreadable (GitHub), which is reported as 429 because the
+    daemon does not back off on 403. Returns None, having sent nothing, for any
+    other response. That includes a 403 whose counts all show quota left: it is
+    a refused permission, and one caller's missing permission must not slow
+    down every holder. Raises ``Degraded`` if the report fails.
 
-    A limit is always reported. Where headers conflict or are unclear, the
-    longest wait that can be read is sent.
+    A limit is always reported. ``retry-after`` is the provider's own answer, so
+    a reset is used only when it gives no wait. Where copies of a header
+    conflict, the longest wait that can be read is sent. An unreadable copy is
+    named in ``unread``; the readable wait is still sent, because sending none
+    would let holders resume sooner.
     """
     found: Dict[str, List[str]] = {}
     for k, v in headers.items():  # an email.message.Message yields a repeated header once per value
-        found.setdefault(str(k).lower(), []).append(str(v).strip())
+        found.setdefault(str(k).strip().lower(), []).append(str(v).strip())
     now = client._now()
     unread = []
 
@@ -104,7 +109,7 @@ def observe_response(client: Client, resource: str, status: int,
     if isinstance(status, bool) or not isinstance(status, int):
         raise ValueError("status must be an int, got %r" % (status,))
     if status == 403:
-        left = read("x-ratelimit-remaining", _spent)
+        left = [spent for name in _REMAINING for spent in read(name, _spent)]
         if "retry-after" in found or True in left or None in left:
             status = 429
     if status not in (429, 503):
@@ -112,9 +117,9 @@ def observe_response(client: Client, resource: str, status: int,
 
     waits = [w for w in read("retry-after", _retry_after) if w]
     if not waits:
-        for name in _RESETS:
+        for name, remaining in zip(_RESETS, _REMAINING):
             # Skip a limit only when every count we got says it has quota left.
-            left = read(name.replace("reset", "remaining"), _spent)
+            left = read(remaining, _spent)
             if not left or True in left or None in left:
                 waits += [w for w in read(name, _reset) if w]
     wait = max(waits, default=None)

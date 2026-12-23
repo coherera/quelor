@@ -73,9 +73,10 @@ if feedback and feedback.retry_after_seconds is None:
     print("limit reported, but the provider gave no usable wait")
 ```
 
-It reports a 429 or 503, and a 403 that has `retry-after` or an
-`x-ratelimit-remaining` that is 0 or cannot be read (sent as 429). Anything else returns `None` and sends
-nothing. A GitHub secondary limit that shows only in the response body cannot be
+It reports a 429 or 503, and a 403 that has `retry-after` or a remaining count
+that is 0 or cannot be read (sent as 429). Anything else returns `None` and sends
+nothing. A 403 whose counts all show quota left is a refused permission, not a
+limit, so it does not slow other holders down. A GitHub secondary limit that shows only in the response body cannot be
 detected from headers; call `q.observe` yourself.
 
 The wait comes from `retry-after`, else from the latest `x-ratelimit-reset*` or
