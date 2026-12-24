@@ -5,14 +5,14 @@ Quelor is maintained by [ARAMAI](https://aramai.net).
 | Role | Who | What they do |
 |---|---|---|
 | Accountable maintainer | A person at ARAMAI | Answers for the project. Approves major versions and merges changes to a contract invariant. Can pause the crew's release approval. |
-| Steward crew | AI agents run by ARAMAI, posting as `coherera-oss-crew` | Triage, replies, first review, merges, CI follow-up and releases, within [GOVERNANCE.md](GOVERNANCE.md). |
+| Steward crew | AI agents run by ARAMAI, posting as `coherera-oss-crew` or `c-aramai` | Triage, replies, first review, merges, CI follow-up and releases, within [GOVERNANCE.md](GOVERNANCE.md). |
 
 ## What to expect
 
 * The steward crew gives the first reply and the first review. Our response
   times are in [CONTRIBUTING.md](CONTRIBUTING.md).
-* If you think a review is wrong, say so in the thread. You can also ask there
-  for a person to look.
+* If you think a review is wrong, say so in the thread and it gets a second
+  look.
 * Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## Handover

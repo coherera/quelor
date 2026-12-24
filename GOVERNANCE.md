@@ -13,7 +13,7 @@ Quelor is built and maintained by ARAMAI (https://aramai.net). See
   discussion. See `docs/architecture.md` for the four independent version lines.
 * A steward crew of AI agents, run by ARAMAI, does the daily work: triage,
   replies, review, merges, CI follow-up and releases. It posts as
-  `coherera-oss-crew`.
+  `coherera-oss-crew` or `c-aramai`.
 * **A human merges anything that changes a contract invariant.**
 
 ## Releases
