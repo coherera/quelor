@@ -4,6 +4,7 @@
 package admit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ const defaultBaseURL = "https://api.github.com"
 const acceptHeader = "application/vnd.github+json"
 const githubAPIVersion = "2022-11-28"
 const userAgent = "quelor-admit"
+const reasonSecondaryLimit = "secondary_rate_limit"
 const verdictAdmit = "admit"
 const verdictDefer = "defer"
 const verdictDegraded = "degraded"
@@ -32,6 +34,18 @@ const exitDegraded = 43
 // ErrMissingToken means no GitHub token was configured. The rate limit is
 // unknown and must not be treated as available.
 var ErrMissingToken = errors.New("github token is not set")
+
+// SecondaryLimitError means GitHub answered the probe with a secondary rate
+// limit. The primary budget can look healthy while this is in effect.
+type SecondaryLimitError struct {
+	Status int
+	// RetryAfter is how long GitHub asked callers to wait. Zero means it did
+	// not say.
+	RetryAfter time.Duration
+	detail     string
+}
+
+func (e *SecondaryLimitError) Error() string { return e.detail }
 
 // nowFn is the clock used for "seconds until reset". Tests replace it.
 var nowMu sync.Mutex
@@ -68,7 +82,10 @@ type Result struct {
 	Remaining int64     `json:"remaining"`
 	Reset     time.Time `json:"reset,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
-	Exit      int       `json:"exit"`
+	// RetryAfterSeconds is how long to wait on a secondary rate limit. It is
+	// absent when GitHub did not say.
+	RetryAfterSeconds int64 `json:"retry_after_seconds,omitempty"`
+	Exit              int   `json:"exit"`
 
 	// known is false when the reading is unknown. WriteGitHubOutput then
 	// leaves remaining blank so a real zero is distinct from "no reading".
@@ -167,7 +184,7 @@ func (c *Client) Read(ctx context.Context, resource string) (Reading, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		message := fmt.Sprintf("github rate_limit: http %d", resp.StatusCode)
 		if retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After")); retryAfter != "" {
 			if seconds, err := strconv.ParseUint(retryAfter, 10, 64); err == nil {
@@ -176,7 +193,15 @@ func (c *Client) Read(ctx context.Context, resource string) (Reading, error) {
 				message += fmt.Sprintf(" (retry after %s)", retryAfter)
 			}
 		}
-		return out, errors.New(scrub(message, token))
+		message = scrub(message, token)
+		if isSecondaryLimit(resp, body) {
+			return out, &SecondaryLimitError{
+				Status:     resp.StatusCode,
+				RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+				detail:     message,
+			}
+		}
+		return out, errors.New(message)
 	}
 	var payload ghPayload
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
@@ -192,6 +217,32 @@ func (c *Client) Read(ctx context.Context, resource string) (Reading, error) {
 	return out, nil
 }
 
+// isSecondaryLimit reports whether a refused probe is a secondary rate limit:
+// a 403 or 429 that carries Retry-After or names the limit in its body.
+// https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api
+func isSecondaryLimit(resp *http.Response, body []byte) bool {
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	if strings.TrimSpace(resp.Header.Get("Retry-After")) != "" {
+		return true
+	}
+	return bytes.Contains(bytes.ToLower(body), []byte("secondary rate limit"))
+}
+
+// parseRetryAfter reads both forms of Retry-After, seconds and an HTTP date.
+// It returns 0 for a missing, malformed or past value.
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if secs, err := strconv.ParseInt(v, 10, 32); err == nil {
+		return max(0, time.Duration(secs)*time.Second)
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return max(0, at.Sub(now()))
+	}
+	return 0
+}
+
 func secondsUntil(reset time.Time) int64 {
 	d := reset.Sub(now())
 	if d <= 0 {
@@ -202,13 +253,23 @@ func secondsUntil(reset time.Time) int64 {
 
 // Decide turns a rate-limit reading into an admission result.
 // A non-nil err, including ErrMissingToken, is an unknown reading: Remaining
-// on r is ignored and is never treated as available capacity.
+// on r is ignored and is never treated as available capacity. A secondary rate
+// limit is the one read failure an optional demand defers on, because it says
+// GitHub is reachable and refusing for now.
 func Decide(r Reading, err error, need int64, optional bool) Result {
 	res := Result{Resource: r.Resource, Need: need}
 	if err != nil {
 		res.Verdict = verdictDegraded
 		res.Exit = exitDegraded
-		if errors.Is(err, ErrMissingToken) {
+		var limited *SecondaryLimitError
+		if errors.As(err, &limited) {
+			res.RetryAfterSeconds = int64((limited.RetryAfter + time.Second - 1) / time.Second)
+			if optional {
+				res.Verdict = verdictDefer
+				res.Exit = exitDefer
+			}
+			res.Reason = reasonSecondaryLimit + ": " + limited.Error()
+		} else if errors.Is(err, ErrMissingToken) {
 			res.Reason = "missing token: reading is unknown and is not treated as available"
 		} else {
 			res.Reason = fmt.Sprintf("rate-limit read failed: %s; reading is unknown and is not treated as available", err.Error())

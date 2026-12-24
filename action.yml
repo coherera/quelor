@@ -1,17 +1,39 @@
 name: 'Quelor admit'
-description: 'Admit-before-start gate: check a rate-limit budget before an API-heavy step runs, and defer instead of going red.'
+description: 'Check a rate-limit budget before an API-heavy step runs, or classify a completed execution.'
 author: 'ARAMAI'
 branding:
   icon: shield
   color: blue
 inputs:
+  command:
+    description: 'Run admit (default) or classify.'
+    required: false
+    default: 'admit'
+  exit-code:
+    description: 'Process exit code for classify.'
+    required: false
+    default: '0'
+  http-status:
+    description: 'HTTP status for classify (0 when unknown).'
+    required: false
+    default: '0'
+  timed-out:
+    description: 'Whether the classified execution timed out: true or false. Any other value fails the step.'
+    required: false
+    default: 'false'
+  log-file:
+    description: 'Path to the classified execution log (optional).'
+    required: false
+  rules:
+    description: 'Path to a custom classifier ruleset (optional).'
+    required: false
   resource:
     description: 'Resource to check (github_api, github_search, github_graphql).'
     required: false
     default: 'github_api'
   need:
-    description: 'Units of the resource the next step expects to spend.'
-    required: true
+    description: 'Units of the resource the next step expects to spend (required for admit).'
+    required: false
   optional:
     description: 'If "true", an insufficient budget yields verdict "defer" (exit 42) instead of "degraded".'
     required: false
@@ -29,12 +51,21 @@ inputs:
     required: false
     default: 'false'
 outputs:
+  failure_class:
+    description: 'One of the five outcome classes from classify, empty for success or admit.'
+    value: ${{ steps.admit.outputs.failure_class }}
+  decision:
+    description: 'Admission decision (an alias of verdict).'
+    value: ${{ steps.admit.outputs.verdict }}
   verdict:
     description: 'admit, defer or degraded.'
     value: ${{ steps.admit.outputs.verdict }}
   remaining:
     description: 'Remaining units reported by the resource (empty when unknown).'
     value: ${{ steps.admit.outputs.remaining }}
+  reset:
+    description: 'UTC RFC 3339 reset time for the primary rate-limit window (empty when unknown).'
+    value: ${{ steps.admit.outputs.reset }}
 runs:
   using: 'composite'
   steps:
@@ -46,24 +77,25 @@ runs:
         RUNNER_ARCH_NAME: ${{ runner.arch }}
         ACTION_PATH: ${{ github.action_path }}
       run: bash "$ACTION_PATH/scripts/install-action.sh"
-    - name: Admit
+    - name: Admit or classify
       id: admit
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.token }}
+        Q_COMMAND: ${{ inputs.command }}
+        Q_EXIT_CODE: ${{ inputs.exit-code }}
+        Q_HTTP_STATUS: ${{ inputs.http-status }}
+        Q_TIMED_OUT: ${{ inputs.timed-out }}
+        Q_LOG_FILE: ${{ inputs.log-file }}
+        Q_RULES: ${{ inputs.rules }}
         Q_RESOURCE: ${{ inputs.resource }}
         Q_NEED: ${{ inputs.need }}
         Q_OPTIONAL: ${{ inputs.optional }}
         Q_FAIL: ${{ inputs.fail-on-defer }}
+        ACTION_PATH: ${{ github.action_path }}
       run: |
-        args=(admit --resource "$Q_RESOURCE" --need "$Q_NEED")
-        [ "$Q_OPTIONAL" = "true" ] && args+=(--optional)
-        set +e
-        quelor "${args[@]}"
-        code=$?
-        set -e
-        case "$code" in
-          0)  ;;
-          42|43) if [ "$Q_FAIL" = "true" ]; then exit "$code"; fi ;;
-          *)  exit "$code" ;;
+        case "$Q_COMMAND" in
+          admit) bash "$ACTION_PATH/scripts/admit-action.sh" ;;
+          classify) bash "$ACTION_PATH/scripts/classify-action.sh" ;;
+          *) echo "quelor: command must be admit or classify" >&2; exit 1 ;;
         esac
