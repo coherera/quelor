@@ -20,23 +20,21 @@ code=$?
 set -e
 
 if [ "$has_jq" = false ]; then
-  case "$code" in
-    0)
-      # Keep the original text-mode path for runners without jq.
-      if [ -n "$result" ]; then printf '%s\n' "$result"; fi
-      reset=""
-      if [[ "$result" =~ [[:space:]]reset=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$ ]]; then
-        if [ "${BASH_REMATCH[1]}" != "1970-01-01T00:00:00Z" ]; then
-          reset="${BASH_REMATCH[1]}"
-        fi
-      fi
-      if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'reset=%s\n' "$reset" >> "$GITHUB_OUTPUT"; fi
-      exit 0;;
-    42|43)
-      printf '%s\n' 'quelor: jq is required for defer and degraded summaries' >&2
-      exit 1;;
-    *) exit "$code";;
-  esac
+  case "$code" in 0|42|43) ;; *) exit "$code";; esac
+  # Keep the original text-mode gate behavior on runners without jq.
+  if [ -n "$result" ]; then printf '%s\n' "$result"; fi
+  reset=""
+  if [[ "$result" =~ [[:space:]]reset=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$ ]]; then
+    if [ "${BASH_REMATCH[1]}" != "1970-01-01T00:00:00Z" ]; then
+      reset="${BASH_REMATCH[1]}"
+    fi
+  fi
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'reset=%s\n' "$reset" >> "$GITHUB_OUTPUT"; fi
+  if [ "$code" -ne 0 ]; then
+    printf '%s\n' 'quelor: jq not found; skipping the admission summary and notice' >&2
+    if [ "$Q_FAIL" = "true" ]; then exit "$code"; fi
+  fi
+  exit 0
 fi
 
 case "$code" in

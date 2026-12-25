@@ -37,7 +37,7 @@ run_case() {
   printf '%s\n' admit --resource github_api --need 5 > "$root/expected-args"
   if [ "$mode" != no-jq ]; then printf '%s\n' --json >> "$root/expected-args"; fi
   if [ "$optional" = true ]; then printf '%s\n' --optional >> "$root/expected-args"; fi
-  if { [ "$mode" = file ] || [ "$mode" = no-jq ]; } && [ -z "$want_stderr" ]; then
+  if { [ "$mode" = file ] || [ "$mode" = no-jq ]; } && [ "$want_exit" != 1 ]; then
     printf '%s' "$cli_output" >> "$root/expected"
     if [ "$cli_exit" = 0 ] || [ "$cli_exit" = 42 ] || [ "$cli_exit" = 43 ]; then
       printf 'reset=%s\n' "$reset" >> "$root/expected"
@@ -121,6 +121,14 @@ run_case 'defer hides epoch reset' 42 0 false file "$epoch_defer_json" "$defer" 
 # The legacy success path must use the CLI's original text and output contract.
 raw_admit_log="admit github_api need=5 remaining=7  reset=$timestamp"$'\n'
 run_case 'admit without jq keeps raw output' 0 0 true no-jq "${raw_admit_log%$'\n'}" "$admit" "$timestamp" false "$raw_admit_log"
+
+no_jq_warning=$'quelor: jq not found; skipping the admission summary and notice\n'
+raw_defer="defer github_api need=5 remaining=0 reset=$timestamp"
+raw_degraded="degraded github_api need=5 remaining=0 reset="
+run_case 'defer without jq' 42 0 false no-jq "$raw_defer" "$defer" "$timestamp" true "$raw_defer"$'\n' "" "$no_jq_warning"
+run_case 'defer without jq fails when requested' 42 42 true no-jq "$raw_defer" "$defer" "$timestamp" true "$raw_defer"$'\n' "" "$no_jq_warning"
+run_case 'degraded without jq' 43 0 false no-jq "$raw_degraded" "$degraded" "" false "$raw_degraded"$'\n' "" "$no_jq_warning"
+run_case 'degraded without jq fails when requested' 43 43 true no-jq "$raw_degraded" "$degraded" "" false "$raw_degraded"$'\n' "" "$no_jq_warning"
 
 parse_error=$'quelor: could not parse admission JSON (jq is required)\n'
 for bad_json in "" 'garbage'; do

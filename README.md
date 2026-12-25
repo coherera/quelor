@@ -69,7 +69,7 @@ $ GITHUB_TOKEN=$(gh auth token) quelor admit --resource github_api --need 50
 admit github_api need=50 remaining=4950 reset=2026-10-31T15:00:00Z
 ```
 
-Exit codes are as in "Try it in 2 minutes" above. The Action keeps the existing `verdict` and `remaining` outputs. Gate later steps on `steps.gate.outputs.verdict == 'admit'`. Set `fail-on-defer: 'true'` to fail on `defer` or `degraded`. The gate writes a job summary and a notice for either outcome. Install `jq` on self-hosted runners to handle `defer` and `degraded` results. Successful admits also work without `jq`.
+Exit codes are as in "Try it in 2 minutes" above. The Action keeps the existing `verdict` and `remaining` outputs. Gate later steps on `steps.gate.outputs.verdict == 'admit'`. Set `fail-on-defer: 'true'` to fail on `defer` or `degraded`. Install `jq` on self-hosted runners to enable the job summary and notice for those outcomes. Without `jq`, the gate keeps the CLI output and `fail-on-defer` behavior and logs a short warning when it skips the summary and notice.
 
 **Verdict names.** The engine's lease verdicts (`ADMIT`, `DEFER`, `SHED`, `DENY`; [docs/architecture.md](docs/architecture.md)) and the Action/CLI verdicts (`admit`, `defer`, `degraded`) are separate vocabularies, because the CLI does not run the engine. `admit` and `defer` mean what `ADMIT` and `DEFER` mean; `degraded` is a refusal of a required demand or an unknown reading and has no exact engine twin (closest: `DENY`). `SHED` (dropped by coalescing) exists only in the engine.
 
