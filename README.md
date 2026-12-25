@@ -73,22 +73,6 @@ Exit codes are as in "Try it in 2 minutes" above. The Action keeps the existing 
 
 **Verdict names.** The engine's lease verdicts (`ADMIT`, `DEFER`, `SHED`, `DENY`; [docs/architecture.md](docs/architecture.md)) and the Action/CLI verdicts (`admit`, `defer`, `degraded`) are separate vocabularies, because the CLI does not run the engine. `admit` and `defer` mean what `ADMIT` and `DEFER` mean; `degraded` is a refusal of a required demand or an unknown reading and has no exact engine twin (closest: `DENY`). `SHED` (dropped by coalescing) exists only in the engine.
 
-### Machine load
-
-On Linux, `host_load` checks this machine before a heavy local command starts, which helps when several agents share one host:
-
-```
-quelor admit --resource host_load --need 1 --optional --config quelor.yaml && npm test
-```
-
-```yaml
-# quelor.yaml
-host_load:
-  max_load_per_core: 2.5   # the default
-```
-
-One unit is one point of load. `remaining` is `max_load_per_core` times the core count, minus the 1-minute load average from `/proc/loadavg`, rounded down. If that file cannot be read, as on macOS and Windows, the verdict is `degraded`. The load average takes a while to rise, so commands started within seconds of each other can all be admitted.
-
 To classify a completed execution, set `command: classify` and supply its
 `exit-code`, `http-status`, `timed-out` or `log-file` as appropriate. The step fails if
 `timed-out` is anything other than `true` or `false`.
@@ -106,6 +90,22 @@ The Action exports `failure_class`, using the same five classes as the CLI.
 It is empty for a successful execution. The equivalent machine-readable CLI
 invocation is `quelor classify --http-status 429 --json`, which emits
 `{"failure_class":"resource-exhausted"}`.
+
+### Machine load
+
+On Linux, `host_load` checks this machine before a heavy local command starts, which helps when several agents share one host:
+
+```
+quelor admit --resource host_load --need 1 --optional --config quelor.yaml && npm test
+```
+
+```yaml
+# quelor.yaml
+host_load:
+  max_load_per_core: 2.5   # the default
+```
+
+One unit is one point of load. `remaining` is `max_load_per_core` times the core count, minus the 1-minute load average from `/proc/loadavg`, rounded down. If that file cannot be read, as on macOS and Windows, the verdict is `degraded`. The load average takes a while to rise, so commands started within seconds of each other can all be admitted.
 
 ## Stop the agent tool stampede: `quelor mcp`
 
