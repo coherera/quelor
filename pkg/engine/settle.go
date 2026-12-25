@@ -26,6 +26,8 @@ func (e *Engine) RenewLease(ctx context.Context, req quelor.RenewRequest) (quelo
 	start := e.now()
 	ctx, span := e.tracer.Start(ctx, "quelor.renew")
 	defer span.End()
+	var traces traceQueue
+	defer e.flushTraces(&traces)
 	span.SetAttributes(
 		attribute.String("quelor.op", string(trace.OpRenew)),
 		attribute.String("quelor.lease_id", req.LeaseID),
@@ -119,22 +121,22 @@ func (e *Engine) RenewLease(ctx context.Context, req quelor.RenewRequest) (quelo
 	}
 
 	if refuse != "" {
-		out := e.finishRenewRefusal(rec, refuse, stamps, wake, resp, readings, traceID, lat, now)
+		out := e.finishRenewRefusal(&traces, rec, refuse, stamps, wake, resp, readings, traceID, lat, now)
 		span.SetAttributes(attribute.String("quelor.verdict", string(out.Verdict.Kind)))
 		return out, nil
 	}
 	if reason := e.renewReadingReason(rec.env, req.Delta, readings, external); reason != "" {
-		out := e.finishRenewRefusal(rec, reason, stamps, nil, resp, readings, traceID, lat, now)
+		out := e.finishRenewRefusal(&traces, rec, reason, stamps, nil, resp, readings, traceID, lat, now)
 		span.SetAttributes(attribute.String("quelor.verdict", string(out.Verdict.Kind)))
 		return out, nil
 	}
 	if reason := e.renewQuotaReason(rec, req.Delta); reason != "" {
-		out := e.finishRenewRefusal(rec, reason, stamps, nil, resp, readings, traceID, lat, now)
+		out := e.finishRenewRefusal(&traces, rec, reason, stamps, nil, resp, readings, traceID, lat, now)
 		span.SetAttributes(attribute.String("quelor.verdict", string(out.Verdict.Kind)))
 		return out, nil
 	}
 	if reason, reserved := e.renewReserve(rec, req.Delta, now); !reserved {
-		out := e.finishRenewRefusal(rec, reason, stamps, nil, resp, readings, traceID, lat, now)
+		out := e.finishRenewRefusal(&traces, rec, reason, stamps, nil, resp, readings, traceID, lat, now)
 		span.SetAttributes(attribute.String("quelor.verdict", string(out.Verdict.Kind)))
 		return out, nil
 	}
@@ -149,7 +151,7 @@ func (e *Engine) RenewLease(ctx context.Context, req quelor.RenewRequest) (quelo
 	if dref == "" {
 		dref = randHex(16)
 	}
-	e.writeRenewTrace(rec, leaseOut, verdict, dref, resp, readings, traceID, lat)
+	e.queueRenewTrace(&traces, rec, leaseOut, verdict, dref, resp, readings, traceID, lat)
 	span.SetAttributes(attribute.String("quelor.verdict", string(verdict.Kind)))
 	return quelor.RenewResult{Verdict: verdict, Lease: &leaseOut, DecisionRef: dref}, nil
 }
@@ -161,6 +163,8 @@ func (e *Engine) SettleLease(ctx context.Context, req quelor.SettleRequest) (que
 	start := e.now()
 	ctx, span := e.tracer.Start(ctx, "quelor.settle")
 	defer span.End()
+	var traces traceQueue
+	defer e.flushTraces(&traces)
 	span.SetAttributes(
 		attribute.String("quelor.op", string(trace.OpSettle)),
 		attribute.String("quelor.lease_id", req.LeaseID),
@@ -171,6 +175,12 @@ func (e *Engine) SettleLease(ctx context.Context, req quelor.SettleRequest) (que
 	if !e.authenticate(req.HolderID, req.Token) {
 		span.RecordError(ErrUnauthenticated)
 		return quelor.SettleResult{}, ErrUnauthenticated
+	}
+
+	// The rules scan the whole log, so they also run before e.mu is taken.
+	var class classify.Result
+	if req.Outcome != nil {
+		class = e.cfg.Classifier.Classify(*req.Outcome)
 	}
 
 	e.mu.Lock()
@@ -186,13 +196,13 @@ func (e *Engine) SettleLease(ctx context.Context, req quelor.SettleRequest) (que
 			attribute.String("quelor.unit_id", rec.env.UnitID),
 			attribute.String("quelor.tenant_id", rec.lease.TenantID),
 		)
-		done := e.settleActiveLocked(rec, req, now)
+		done := e.settleActiveLocked(rec, req, class, now)
 		e.storeSettledLocked(done.result)
 		e.settleNoteEvents(done.evs)
 		e.emit(done.evs...)
 		e.notifyCapacityLocked(now)
 		e.st.settles.Add(1)
-		e.writeSettleTrace(rec, done, req, start)
+		e.queueSettleTrace(&traces, rec, done, req, start)
 		return done.result, nil
 	}
 
@@ -215,6 +225,8 @@ func (e *Engine) SettleLease(ctx context.Context, req quelor.SettleRequest) (que
 func (e *Engine) Observe(ctx context.Context, o quelor.Observation) error {
 	_ = ctx
 	now := e.now()
+	var traces traceQueue
+	defer e.flushTraces(&traces)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -233,7 +245,7 @@ func (e *Engine) Observe(ctx context.Context, o quelor.Observation) error {
 	e.settleNoteEvents(evs)
 	e.emit(evs...)
 	e.notifyCapacityLocked(now)
-	e.writeTrace(trace.Record{
+	e.queueTrace(&traces, trace.Record{
 		Op:       trace.OpObserve,
 		Readings: []quelor.Reading{rd},
 		Outcome: &trace.Outcome{
@@ -437,14 +449,9 @@ func (e *Engine) settleObserveLocked(rec *leaseRec, req quelor.SettleRequest, do
 	return evs
 }
 
-func (e *Engine) settleActiveLocked(rec *leaseRec, req quelor.SettleRequest, now time.Time) settleExec {
-	var done settleExec
-	if req.Outcome != nil && e.cfg.Classifier != nil {
-		cr := e.cfg.Classifier.Classify(*req.Outcome)
-		done.result.Class = cr.Class
-		done.failed = cr.Failed
-		done.ruleID = cr.RuleID
-	}
+func (e *Engine) settleActiveLocked(rec *leaseRec, req quelor.SettleRequest, class classify.Result, now time.Time) settleExec {
+	done := settleExec{failed: class.Failed, ruleID: class.RuleID}
+	done.result.Class = class.Class
 	evs := e.settleObserveLocked(rec, req, done, now)
 	probeOK := !done.failed
 	if rec.superseded {
@@ -489,7 +496,7 @@ func (e *Engine) settleActiveLocked(rec *leaseRec, req quelor.SettleRequest, now
 	return done
 }
 
-func (e *Engine) finishRenewRefusal(rec *leaseRec, reason string, stamps []string, wake *time.Time, resp decider.Response, readings []quelor.Reading, traceID string, lat float64, now time.Time) quelor.RenewResult {
+func (e *Engine) finishRenewRefusal(q *traceQueue, rec *leaseRec, reason string, stamps []string, wake *time.Time, resp decider.Response, readings []quelor.Reading, traceID string, lat float64, now time.Time) quelor.RenewResult {
 	e.st.renewRefused.Add(1)
 	hint := e.renewWakeHint(rec, now)
 	if wake != nil {
@@ -507,7 +514,7 @@ func (e *Engine) finishRenewRefusal(rec *leaseRec, reason string, stamps []strin
 	if dref == "" {
 		dref = randHex(16)
 	}
-	e.writeRenewTrace(rec, out, verdict, dref, resp, readings, traceID, lat)
+	e.queueRenewTrace(q, rec, out, verdict, dref, resp, readings, traceID, lat)
 	return quelor.RenewResult{Verdict: verdict, Lease: &out, DecisionRef: dref}
 }
 
@@ -652,15 +659,14 @@ func (e *Engine) renewWakeHint(rec *leaseRec, now time.Time) time.Time {
 	return hint
 }
 
-func (e *Engine) writeRenewTrace(rec *leaseRec, lease quelor.Lease, v quelor.Verdict, dref string, resp decider.Response, readings []quelor.Reading, traceID string, lat float64) {
+func (e *Engine) queueRenewTrace(q *traceQueue, rec *leaseRec, lease quelor.Lease, v quelor.Verdict, dref string, resp decider.Response, readings []quelor.Reading, traceID string, lat float64) {
 	env := rec.env
 	env.Demands = settleCloneI64(rec.env.Demands)
 	vv := v
-	e.writeTrace(trace.Record{
+	e.queueTrace(q, trace.Record{
 		Op:            trace.OpRenew,
 		DecisionRef:   dref,
 		TraceID:       traceID,
-		EnvelopeHash:  trace.HashEnvelope(env),
 		Envelope:      &env,
 		HolderID:      lease.HolderID,
 		TenantID:      lease.TenantID,
@@ -680,7 +686,7 @@ func (e *Engine) writeRenewTrace(rec *leaseRec, lease quelor.Lease, v quelor.Ver
 	})
 }
 
-func (e *Engine) writeSettleTrace(rec *leaseRec, done settleExec, req quelor.SettleRequest, start time.Time) {
+func (e *Engine) queueSettleTrace(q *traceQueue, rec *leaseRec, done settleExec, req quelor.SettleRequest, start time.Time) {
 	env := rec.env
 	env.Demands = settleCloneI64(rec.env.Demands)
 	var outcome *trace.Outcome
@@ -697,10 +703,9 @@ func (e *Engine) writeSettleTrace(rec *leaseRec, done settleExec, req quelor.Set
 	if done.ruleID != "" {
 		ruleIDs = []string{done.ruleID}
 	}
-	e.writeTrace(trace.Record{
+	e.queueTrace(q, trace.Record{
 		Op:            trace.OpSettle,
 		DecisionRef:   rec.lease.DecisionRef,
-		EnvelopeHash:  trace.HashEnvelope(env),
 		Envelope:      &env,
 		HolderID:      rec.lease.HolderID,
 		TenantID:      rec.lease.TenantID,

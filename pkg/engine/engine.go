@@ -272,16 +272,32 @@ func (e *Engine) Subscribe() <-chan Event {
 	return ch
 }
 
-// writeTrace appends a record, counting failures instead of failing the call.
-func (e *Engine) writeTrace(rec trace.Record) {
+// traceQueue collects the records of one engine call. Each call defers
+// flushTraces before it takes e.mu, so the envelope hash and the write, which
+// can wait on a disk, run after e.mu is released and before the call returns.
+type traceQueue []trace.Record
+
+// queueTrace timestamps rec and adds it to q. It may run with e.mu held.
+func (e *Engine) queueTrace(q *traceQueue, rec trace.Record) {
 	if rec.TS == "" {
 		rec.TS = e.now().UTC().Format(time.RFC3339Nano)
 	}
 	if rec.Cell == "" {
 		rec.Cell = e.cfg.Cell
 	}
-	if err := e.cfg.Trace.Write(rec); err != nil {
-		e.st.traceErrors.Add(1)
+	*q = append(*q, rec)
+}
+
+// flushTraces hashes and writes the queued records, counting failures instead
+// of failing the call. The caller must not hold e.mu.
+func (e *Engine) flushTraces(q *traceQueue) {
+	for _, rec := range *q {
+		if rec.Envelope != nil {
+			rec.EnvelopeHash = trace.HashEnvelope(*rec.Envelope)
+		}
+		if err := e.cfg.Trace.Write(rec); err != nil {
+			e.st.traceErrors.Add(1)
+		}
 	}
 }
 
