@@ -36,6 +36,7 @@ front of anything.
   `examples/ci/quelor-run.sh`. Exit codes: 0 admit, 42 defer/shed, 43 degraded,
   44 deny.
 - **Python:** `clients/python` (`with client.lease(...)`).
+- **TypeScript or JavaScript:** `clients/typescript` (`client.withLease(...)`).
 - **Go:** call the HTTP API directly, or embed `pkg/engine` if you do not want a
   daemon at all.
 - **Another language:** the HTTP API is four POST endpoints. See

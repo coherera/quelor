@@ -34,7 +34,7 @@ never treated as admit.
 | Woodpecker, Forgejo Actions | #105 | **open** |
 | Kubernetes Jobs | init-container lease #112 | **open** |
 | Python agent code | [`clients/python`](../clients/python) | on `main`, not yet in a release |
-| TypeScript agent code | #106 | **open** |
+| TypeScript agent code | [`clients/typescript`](../clients/typescript) | on `main`, not yet in a release |
 | LiteLLM | #107 | **open** |
 | LangGraph, OpenAI Agents SDK, Claude Agent SDK | examples #108, #109, #110 | **open** |
 | Provider 429 feedback | `observe()`; header helper #111 | **open** |
