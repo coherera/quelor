@@ -178,8 +178,8 @@ type SettleResult struct {
 	// a clean outcome, or "superseded" when a newer generation replaced the
 	// run. Empty when no outcome was classified or the ruleset default applied.
 	RuleID string `json:"rule_id,omitempty"`
-	// Stamps holds overspend:<resource> for each budget or window resource whose
-	// consumption was above the declared amount.
+	// Stamps holds overspend:<resource> for each budget or window resource that
+	// was charged for consumption above the declared amount.
 	Stamps []string `json:"stamps,omitempty"`
 }
 

@@ -188,5 +188,6 @@ flag.
   amounts remain charged against the lifetime budget; refunds do not increase
   the resource's declared capacity.
 - Report real usage even when it is above the reservation. Both models charge
-  the overage and stamp the settle `overspend:<resource>`.
+  the overage and stamp the settle `overspend:<resource>`, except for a lease
+  settled after its window has reset, which is clamped to the reservation.
 - Do not put provider API keys, prompts, or customer data in this example.

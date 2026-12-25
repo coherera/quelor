@@ -212,10 +212,13 @@ func (s *resState) settleSpend(declared, consumed int64) {
 	}
 }
 
-// chargesOverage reports whether consumption above the declared amount is spent.
-// The other models hold slots or tokens, where only the declared amount counts.
-func (s *resState) chargesOverage() bool {
-	return s.model == resource.ModelHardBudget || s.model == resource.ModelWindowBucket
+// chargesOverage reports whether giveBack spends consumption above the declared
+// amount of a reservation taken in window. A window that has already reset has
+// nothing left to charge, and the other models hold slots or tokens, where only
+// the declared amount counts.
+func (s *resState) chargesOverage(window uint64) bool {
+	return s.model == resource.ModelHardBudget ||
+		(s.model == resource.ModelWindowBucket && window == s.winID)
 }
 
 // observe applies AIMD for lease, hard budget, window, and GCRA.

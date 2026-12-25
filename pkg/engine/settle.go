@@ -248,7 +248,8 @@ func (e *Engine) Observe(ctx context.Context, o quelor.Observation) error {
 // releaseLocked returns reserved capacity for rec. The caller holds e.mu.
 // Nil consumed means the reservation was fully used. Consumption above the
 // declared amount is charged to budget and window models and stamped
-// overspend:<id>; for other models it is clamped. The lease is dropped from
+// overspend:<id>; it is clamped for other models and for a window that has
+// already reset. The lease is dropped from
 // the active indexes. Settled history and traces are the caller's job.
 // Probe closure for reason "settle" is owned by SettleLease. Every other reason
 // (including "expire") settles an in-flight circuit probe as failure so the
@@ -266,6 +267,10 @@ func (e *Engine) releaseLocked(rec *leaseRec, consumed map[string]int64, now tim
 
 	for _, id := range settleSortedKeys(declared) {
 		s := e.res[id]
+		var win uint64
+		if rec.windows != nil {
+			win = rec.windows[id]
+		}
 		decl := declared[id]
 		c := decl
 		if consumed != nil {
@@ -274,7 +279,7 @@ func (e *Engine) releaseLocked(rec *leaseRec, consumed map[string]int64, now tim
 				c = 0
 			}
 			if c > decl {
-				if s != nil && s.chargesOverage() {
+				if s != nil && s.chargesOverage(win) {
 					stamps = append(stamps, "overspend:"+id)
 				} else {
 					c = decl
@@ -286,10 +291,6 @@ func (e *Engine) releaseLocked(rec *leaseRec, consumed map[string]int64, now tim
 
 		if s == nil {
 			continue
-		}
-		var win uint64
-		if rec.windows != nil {
-			win = rec.windows[id]
 		}
 		s.giveBack(decl, c, win, now)
 		if reason != "settle" && rec.probe != nil && rec.probe[id] {
