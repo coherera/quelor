@@ -24,7 +24,7 @@ jobs:
           go build -o "$RUNNER_TEMP/quelord" ./cmd/quelord
           QUELORD_BIN="$RUNNER_TEMP/quelord" python3 -m unittest discover -s clients/python/tests
       # The oldest Node the TypeScript client supports.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 18
       - name: Test TypeScript client against quelord
