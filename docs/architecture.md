@@ -95,7 +95,9 @@ and wake events. `Engine.Run(ctx)` drives it from the real clock in `quelord`
 timed-out flag) to one of five classes: `resource-exhausted`, `dependency-unavailable`,
 `flaky`, `real-defect`, `unknown`. Exit 0 with HTTP below 400 and no timeout is success
 before any rule runs. Otherwise the first matching rule wins; with none, the ruleset
-default applies. `RuleID` is stable per ruleset id. `RuleSuccess`, `RuleSuperseded` and
+default applies. When the ruleset sets `defect_regex` and the log matches it, log text
+alone no longer selects a class other than `real-defect`: such a rule then needs its exit
+code, HTTP status or timeout to match. `RuleID` is stable per ruleset id. `RuleSuccess`, `RuleSuperseded` and
 the empty `RuleDefault` are exported constants. The embedded ruleset is
 `pkg/classify/default_gha.yaml`.
 

@@ -50,6 +50,13 @@ type Ruleset struct {
 	ID      string              `json:"id" yaml:"id"`
 	Rules   []Rule              `json:"rules" yaml:"rules"`
 	Default quelor.OutcomeClass `json:"default" yaml:"default"`
+	// DefectRegex names log lines that prove a defect in the unit under test.
+	// When it matches, log text alone no longer selects a class other than
+	// real-defect: such a rule then needs its exit code, HTTP status or timeout
+	// to match. Empty keeps plain first-match behaviour.
+	DefectRegex string `json:"defect_regex,omitempty" yaml:"defect_regex,omitempty"`
+
+	defectRE *regexp.Regexp
 }
 
 // Result is the classification of one execution outcome.
@@ -66,6 +73,8 @@ type Result struct {
 // Classify applies rs to o. Exit 0 with HTTP status below 400 (0 counts) and
 // TimedOut false is success before any rule runs. Otherwise the first matching
 // rule wins. With no match, Class is the ruleset default and RuleID is empty.
+// A log that matches DefectRegex skips the log text of every rule whose class is
+// not real-defect, because test output often quotes transient-looking errors.
 // TODO(v0.2): exit 0 is treated as success before any rule runs, so a job the
 // platform refused before step 1 can read green. Running the rules first would
 // break the contract that a green exit ignores log text (see the "success
@@ -78,8 +87,10 @@ func (rs *Ruleset) Classify(o quelor.ExecutionOutcome) Result {
 	if o.ExitCode == 0 && o.HTTPStatus < 400 && !o.TimedOut {
 		return Result{RuleID: RuleSuccess}
 	}
+	defect := rs.defectRE != nil && rs.defectRE.MatchString(o.Log)
 	for i := range rs.Rules {
-		if rs.Rules[i].matches(o) {
+		useLog := !defect || rs.Rules[i].Class == quelor.RealDefect
+		if rs.Rules[i].matches(o, useLog) {
 			return Result{
 				Failed: true,
 				Class:  rs.Rules[i].Class,
@@ -90,15 +101,16 @@ func (rs *Ruleset) Classify(o quelor.ExecutionOutcome) Result {
 	return Result{Failed: true, Class: rs.Default}
 }
 
-// matches reports whether any specified condition holds.
-func (r *Rule) matches(o quelor.ExecutionOutcome) bool {
+// matches reports whether any specified condition holds. The log condition is
+// considered only when useLog is true.
+func (r *Rule) matches(o quelor.ExecutionOutcome, useLog bool) bool {
 	if len(r.ExitCodes) > 0 && intsContain(r.ExitCodes, o.ExitCode) {
 		return true
 	}
 	if len(r.HTTPStatus) > 0 && intsContain(r.HTTPStatus, o.HTTPStatus) {
 		return true
 	}
-	if r.re != nil && r.re.MatchString(o.Log) {
+	if useLog && r.re != nil && r.re.MatchString(o.Log) {
 		return true
 	}
 	if r.TimedOut != nil && *r.TimedOut == o.TimedOut {
@@ -155,6 +167,13 @@ func Parse(b []byte) (*Ruleset, error) {
 func (rs *Ruleset) validate() error {
 	if !validClass(rs.Default) {
 		return fmt.Errorf("classify: default class %q is not a known outcome class", rs.Default)
+	}
+	if rs.DefectRegex != "" {
+		re, err := regexp.Compile(rs.DefectRegex)
+		if err != nil {
+			return fmt.Errorf("classify: defect_regex: %w", err)
+		}
+		rs.defectRE = re
 	}
 	for i := range rs.Rules {
 		r := &rs.Rules[i]

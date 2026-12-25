@@ -134,7 +134,7 @@ func TestClassifyDefault(t *testing.T) {
 		{"http 429 text", oc(1, 0, "HTTP 429", false), Result{Failed: true, Class: ex, RuleID: rate}},
 		{"too many requests", oc(1, 0, "Too Many Requests", false), Result{Failed: true, Class: ex, RuleID: rate}},
 		{"too many requests lower", oc(1, 0, "too many requests", false), Result{Failed: true, Class: ex, RuleID: rate}},
-		{"rate masks fail", oc(1, 0, "API rate limit exceeded\n--- FAIL: TestShip\n", false), Result{Failed: true, Class: ex, RuleID: rate}},
+		{"fail outranks rate text", oc(1, 0, "API rate limit exceeded\n--- FAIL: TestShip\n", false), Result{Failed: true, Class: quelor.RealDefect, RuleID: gdef}},
 		{"429 masks timeout and fail", oc(1, 429, "--- FAIL: TestShip\n", true), Result{Failed: true, Class: ex, RuleID: rate}},
 
 		{"503 status", oc(1, 503, "", false), Result{Failed: true, Class: dep, RuleID: gdep}},
@@ -407,6 +407,11 @@ func TestParseErrors(t *testing.T) {
 			want: "log_regex",
 		},
 		{
+			name: "bad defect regex",
+			yaml: "id: bad\ndefault: unknown\ndefect_regex: '('\nrules: []\n",
+			want: "defect_regex",
+		},
+		{
 			name: "no conditions",
 			yaml: "id: bad\ndefault: unknown\nrules:\n  - id: bare\n    class: flaky\n    note: nothing here\n",
 			want: "no conditions",
@@ -524,6 +529,44 @@ func TestRuleJSONRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDefectRegex(t *testing.T) {
+	const rules = `id: t
+default: unknown
+rules:
+  - id: busy
+    class: resource-exhausted
+    exit_codes: [75]
+    log_regex: 'busy'
+  - id: broken
+    class: real-defect
+    log_regex: 'broken'
+`
+	busy := Result{Failed: true, Class: quelor.ResourceExhausted, RuleID: "busy"}
+	broken := Result{Failed: true, Class: quelor.RealDefect, RuleID: "broken"}
+	unknown := Result{Failed: true, Class: quelor.Unknown}
+	plain := mustParse(t, rules)
+	guarded := mustParse(t, "defect_regex: '^DEFECT'\n"+rules)
+	tests := []struct {
+		name string
+		rs   *Ruleset
+		in   quelor.ExecutionOutcome
+		want Result
+	}{
+		{"first match without the field", plain, oc(1, 0, "DEFECT busy broken", false), busy},
+		{"defect skips capacity text", guarded, oc(1, 0, "DEFECT busy broken", false), broken},
+		{"defect keeps the exit code condition", guarded, oc(75, 0, "DEFECT busy broken", false), busy},
+		{"no defect line keeps first match", guarded, oc(1, 0, "busy broken", false), busy},
+		{"defect with no other rule uses the default", guarded, oc(1, 0, "DEFECT busy", false), unknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.rs.Classify(tt.in); got != tt.want {
+				t.Fatalf("got %+v want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestClassifyConcurrent(t *testing.T) {
 	rs := Default()
 	type sample struct {
@@ -532,7 +575,7 @@ func TestClassifyConcurrent(t *testing.T) {
 	}
 	samples := []sample{
 		{oc(0, 204, "panic: ignored", false), Result{RuleID: "success"}},
-		{oc(1, 0, "API rate limit exceeded\n--- FAIL: TestX\n", false), Result{Failed: true, Class: quelor.ResourceExhausted, RuleID: "gha-rate-limit"}},
+		{oc(1, 0, "API rate limit exceeded\n--- FAIL: TestX\n", false), Result{Failed: true, Class: quelor.RealDefect, RuleID: "gha-real-defect"}},
 		{oc(1, 503, "", false), Result{Failed: true, Class: quelor.DependencyUnavailable, RuleID: "gha-dependency"}},
 		{oc(1, 0, "The operation was canceled", false), Result{Failed: true, Class: quelor.Flaky, RuleID: "gha-flaky"}},
 		{oc(1, 0, "--- FAIL: TestAdd\n", false), Result{Failed: true, Class: quelor.RealDefect, RuleID: "gha-real-defect"}},

@@ -1,9 +1,14 @@
-# Ordered GitHub Actions ruleset. First match wins.
+# Ordered GitHub Actions ruleset. First match wins, except that a log matching
+# defect_regex is not given a capacity or flaky class on log text alone.
 # A rule id is the stable sub-reason of its class: consumers that need finer
 # handling than the five classes (a long backoff for a spend wall, no retry for a
 # cancelled run) key on RuleID. The five OutcomeClass values are unchanged.
 id: gha-default
 default: unknown
+# A traceback is not listed, because a real outage in a Python client prints one
+# too; the exception names below are the ones an outage does not raise. TypeError
+# is left out because Node reports a failed connection as "TypeError: fetch failed".
+defect_regex: '(?m)(^\s*--- FAIL: |^FAIL\s|^panic: |^(E\s+)?(AssertionError|AttributeError|ImportError|IndexError|KeyError|ModuleNotFoundError|NameError|SyntaxError|ZeroDivisionError)\b|\berror TS\d+:|^\s*Tests:?\s+[1-9]\d* failed\b)'
 rules:
   - id: gha-rate-limit
     class: resource-exhausted
@@ -83,5 +88,5 @@ rules:
     note: Signature of a defect in the unit under test.
   - id: gha-build-defect
     class: real-defect
-    log_regex: '(?i)(ModuleNotFoundError|ERR_MODULE_NOT_FOUND|error TS\d+:|command not found|externally-managed-environment|Invalid workflow file|syntax error (near|at|in)|Tests +\d+ failed|\d+ failed, \d+ passed)'
+    log_regex: '(?i)(ModuleNotFoundError|ERR_MODULE_NOT_FOUND|error TS\d+:|command not found|externally-managed-environment|Invalid workflow file|syntax error (near|at|in)|Tests:? +\d+ failed|\d+ failed, \d+ passed)'
     note: Build, lint, type, test or workflow-file error in the checked-out code.
