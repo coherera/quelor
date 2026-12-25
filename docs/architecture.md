@@ -12,7 +12,7 @@ The contract is `quelor.LeaseAPI` (`pkg/quelor/types.go`): three calls.
 | --- | --- |
 | `AcquireLease` | Takes an `Envelope` (unit id, tenant, holder, `Demands` of resource id to quantity, priority, optional coalesce key and generation, optional deadline). Returns a `Verdict` (`ADMIT`, `DEFER`, `SHED`, `DENY`) and, on `ADMIT`, a `Lease`. A refusal is a typed verdict, not an error (`pkg/engine/acquire.go`). |
 | `RenewLease` | Extends an active lease and may reserve a further quantum (`Delta`). A refusal sets `Hibernate` so the holder checkpoints; the lease and its expiry are left untouched (`pkg/engine/settle.go`). |
-| `SettleLease` | Releases the lease. Reports `Consumed` against `Declared` (the difference is `Delta`), optionally an `ExecutionOutcome` to classify, and optionally `Observations` of upstream status codes. A second settle of the same lease returns the stored result with `duplicate: true` (`pkg/engine/settle.go`). |
+| `SettleLease` | Releases the lease. Reports `Consumed` against `Declared` (the difference is `Delta`). A budget or window resource that consumed more than it declared is charged in full, with a negative `Delta` and an `overspend:<resource>` entry in `stamps`; other models are clamped to the declared amount. It also takes, optionally, an `ExecutionOutcome` to classify and `Observations` of upstream status codes. A second settle of the same lease returns the stored result with `duplicate: true` (`pkg/engine/settle.go`). |
 
 `SettleResult` carries `class` (one of five outcome classes) and `rule_id` (why).
 `rule_id` is a classifier rule id, `success`, or `superseded` for a run that a newer

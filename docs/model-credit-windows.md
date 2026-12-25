@@ -187,4 +187,6 @@ flag.
 - `hard_budget` refunds the unused portion of the reservation. Consumed
   amounts remain charged against the lifetime budget; refunds do not increase
   the resource's declared capacity.
+- Report real usage even when it is above the reservation. Both models charge
+  the overage and stamp the settle `overspend:<resource>`.
 - Do not put provider API keys, prompts, or customer data in this example.
