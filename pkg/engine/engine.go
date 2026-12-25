@@ -277,7 +277,9 @@ func (e *Engine) Subscribe() <-chan Event {
 // can wait on a disk, run after e.mu is released and before the call returns.
 type traceQueue []trace.Record
 
-// queueTrace timestamps rec and adds it to q. It may run with e.mu held.
+// queueTrace timestamps rec and adds it to q. It may run with e.mu held. The
+// record is read after e.mu is released, so it must not share maps or slices
+// with engine state.
 func (e *Engine) queueTrace(q *traceQueue, rec trace.Record) {
 	if rec.TS == "" {
 		rec.TS = e.now().UTC().Format(time.RFC3339Nano)

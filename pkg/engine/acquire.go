@@ -482,6 +482,8 @@ func (e *Engine) clearTicketsLocked(unit string) {
 
 func (e *Engine) queueAcquireTrace(q *traceQueue, env quelor.Envelope, o acquireOut) {
 	v := o.verdict
+	// The stored lease keeps env, so the record needs its own map.
+	env.Demands = settleCloneI64(env.Demands)
 	var leaseID, holder, tenant string
 	var declared map[string]int64
 	holder, tenant = env.HolderID, env.TenantID
