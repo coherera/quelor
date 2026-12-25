@@ -1,0 +1,96 @@
+package admit
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ResourceHostLoad is this machine's load average measured against its cores.
+// One unit is one point of load, roughly one busy process.
+const ResourceHostLoad = "host_load"
+
+// DefaultLoadavgPath is where Linux reports the load average.
+const DefaultLoadavgPath = "/proc/loadavg"
+
+// DefaultMaxLoadPerCore is the limit used when none is configured.
+const DefaultMaxLoadPerCore = 2.5
+
+// HostLoad reads the host_load resource. Zero fields take their defaults:
+// DefaultLoadavgPath, runtime.NumCPU and DefaultMaxLoadPerCore.
+type HostLoad struct {
+	Path           string
+	Cores          int
+	MaxLoadPerCore float64
+}
+
+// ParseHostLoadConfig reads max_load_per_core from the host_load section of a
+// YAML config. Unknown fields are rejected. A missing value keeps the default.
+func ParseHostLoadConfig(b []byte) (HostLoad, error) {
+	var cfg struct {
+		HostLoad struct {
+			MaxLoadPerCore *float64 `yaml:"max_load_per_core"`
+		} `yaml:"host_load"`
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+		return HostLoad{}, err
+	}
+	limit := cfg.HostLoad.MaxLoadPerCore
+	if limit == nil {
+		return HostLoad{}, nil
+	}
+	if !(*limit > 0) || math.IsInf(*limit, 0) {
+		return HostLoad{}, errors.New("host_load: max_load_per_core must be a number above 0")
+	}
+	return HostLoad{MaxLoadPerCore: *limit}, nil
+}
+
+// Read compares the 1-minute load average with the limit for this machine.
+// Remaining is the whole units of load left below the limit, never negative.
+// Any error means the load is unknown.
+func (h HostLoad) Read() (Reading, error) {
+	out := Reading{Resource: ResourceHostLoad}
+	path := h.Path
+	if path == "" {
+		path = DefaultLoadavgPath
+	}
+	cores := h.Cores
+	if cores <= 0 {
+		cores = runtime.NumCPU()
+	}
+	perCore := h.MaxLoadPerCore
+	if perCore == 0 {
+		perCore = DefaultMaxLoadPerCore
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return out, err
+	}
+	fields := strings.Fields(string(b))
+	if len(fields) == 0 {
+		return out, fmt.Errorf("%s is empty", path)
+	}
+	load, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || !(load >= 0) || math.IsInf(load, 0) {
+		return out, fmt.Errorf("%s: %q is not a load average", path, fields[0])
+	}
+	limit := perCore * float64(cores)
+	out.Limit = wholeUnits(limit)
+	out.Remaining = wholeUnits(limit - load)
+	return out, nil
+}
+
+// wholeUnits rounds down to a count that fits in an int64.
+func wholeUnits(v float64) int64 {
+	return int64(math.Floor(min(max(v, 0), 1<<53)))
+}

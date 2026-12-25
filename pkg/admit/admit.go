@@ -1,4 +1,5 @@
-// Package admit gates a unit of work on a live GitHub rate-limit reading.
+// Package admit gates a unit of work on a live reading: a GitHub rate limit or
+// this machine's load.
 // There is no daemon and no local capacity cache: an unknown reading is never
 // treated as available.
 package admit
@@ -272,7 +273,11 @@ func Decide(r Reading, err error, need int64, optional bool) Result {
 		} else if errors.Is(err, ErrMissingToken) {
 			res.Reason = "missing token: reading is unknown and is not treated as available"
 		} else {
-			res.Reason = fmt.Sprintf("rate-limit read failed: %s; reading is unknown and is not treated as available", err.Error())
+			what := "rate-limit"
+			if r.Resource == ResourceHostLoad {
+				what = "host load"
+			}
+			res.Reason = fmt.Sprintf("%s read failed: %s; reading is unknown and is not treated as available", what, err.Error())
 		}
 		return res
 	}
@@ -286,10 +291,12 @@ func Decide(r Reading, err error, need int64, optional bool) Result {
 		return res
 	}
 	if optional {
-		secs := secondsUntil(r.Reset)
 		res.Verdict = verdictDefer
 		res.Exit = exitDefer
-		res.Reason = fmt.Sprintf("remaining %d < need %d; reset %s (%d seconds until reset)", r.Remaining, need, r.Reset.UTC().Format(time.RFC3339), secs)
+		res.Reason = fmt.Sprintf("remaining %d < need %d", r.Remaining, need)
+		if !r.Reset.IsZero() {
+			res.Reason += fmt.Sprintf("; reset %s (%d seconds until reset)", r.Reset.UTC().Format(time.RFC3339), secondsUntil(r.Reset))
+		}
 		return res
 	}
 	res.Verdict = verdictDegraded

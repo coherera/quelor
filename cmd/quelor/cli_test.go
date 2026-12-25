@@ -113,6 +113,53 @@ func TestAdmitEndToEnd(t *testing.T) {
 	}
 }
 
+func TestAdmitHostLoad(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	old := loadavgPath
+	t.Cleanup(func() { loadavgPath = old })
+	idle := write("idle", "0.00 0.00 0.00 1/100 1\n")
+	busy := write("busy", "100000.00 0.00 0.00 1/100 1\n")
+	roomy := write("roomy.yaml", "host_load:\n  max_load_per_core: 200000\n")
+	bad := write("bad.yaml", "host_load:\n  max_load: 2\n")
+
+	cases := []struct {
+		name     string
+		loadavg  string
+		extra    []string
+		wantExit int
+		stdout   string
+	}{
+		{"idle admits", idle, nil, 0, "admit host_load need=1 "},
+		{"busy defers when optional", busy, []string{"--optional"}, 42, "defer host_load need=1 remaining=0 "},
+		{"busy degrades when required", busy, nil, 43, "degraded host_load need=1 remaining=0 "},
+		{"config raises the limit", busy, []string{"--config", roomy}, 0, "admit host_load need=1 "},
+		{"unknown load degrades", filepath.Join(dir, "absent"), []string{"--optional"}, 43, "degraded host_load need=1 "},
+		{"bad config", idle, []string{"--config", bad}, 2, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loadavgPath = tc.loadavg
+			args := append([]string{"admit", "--resource", "host_load", "--need", "1"}, tc.extra...)
+			code, stdout, stderr := execCLI(t, args, "", nil)
+			if code != tc.wantExit || !strings.HasPrefix(stdout, tc.stdout) || (tc.stdout == "" && stdout != "") {
+				t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+		})
+	}
+
+	code, _, stderr := execCLI(t, []string{"admit", "--resource", "github_api", "--need", "1", "--config", roomy}, "", nil)
+	if code != 2 || !strings.Contains(stderr, "--config only applies") {
+		t.Fatalf("exit=%d stderr=%q", code, stderr)
+	}
+}
+
 func TestAdmitJSONDeferReason(t *testing.T) {
 	srv := rateServer(t, http.StatusOK, 10, "")
 	dir := t.TempDir()
