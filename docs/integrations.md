@@ -27,11 +27,11 @@ never treated as admit.
 | GitHub Actions, shared slots and budgets | `quelor lease` in a step: [example](../examples/workflows/runner-slot-lease.yml) | on `main`, not yet in a release; Action inputs #100 |
 | MCP tool calls (any agent client) | [`quelor mcp`](mcp.md) | shipped |
 | Any shell or CI system | [`quelor lease`](../README.md#run-the-daemon), [`examples/ci/quelor-run.sh`](../examples/ci/quelor-run.sh) | on `main`, not yet in a release |
-| GitLab CI | recipe below; component #101 | recipe here, **open** |
+| GitLab CI | [template and guide](../integrations/gitlab/README.md) (#101) | on `main`, not yet in a release |
 | Buildkite | recipe below; plugin #102 | recipe here, **open** |
 | CircleCI | orb #103 | **open** |
 | Jenkins | recipe below; shared library #104 | recipe here, **open** |
-| Woodpecker, Forgejo Actions | #105 | **open** |
+| Woodpecker, Forgejo Actions | [Woodpecker](../integrations/woodpecker/README.md), [Forgejo](../integrations/forgejo/README.md) (#105) | on `main`, not yet in a release |
 | Kubernetes Jobs | init-container lease #112 | **open** |
 | Python agent code | [`clients/python`](../clients/python) | on `main`, not yet in a release |
 | TypeScript agent code | [`clients/typescript`](../clients/typescript) | on `main`, not yet in a release |
@@ -65,7 +65,7 @@ variables.
 ```yaml
 heavy-tests:
   script:
-    - go install github.com/coherera/quelor/cmd/quelor@main   # pin a release once lease ships
+    - go install github.com/coherera/quelor/cmd/quelor@5b91db7f0dbc23b3a184b6bb20f478be3cda5ba3   # pin a release once lease ships
     - ./examples/ci/quelor-run.sh --unit "$CI_PROJECT_PATH/$CI_JOB_ID"
         --demand runner_slots=1 --wait 10m -- make heavy-test
 ```

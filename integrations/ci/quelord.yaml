@@ -1,0 +1,9 @@
+# Disposable, job-local fixture for isolated CI service containers.
+# Listens on 0.0.0.0:8080 only so the sibling CI job container can reach
+# http://quelord:8080 over the ephemeral job-private Docker network.
+# Never publish port 8080 to the host or reuse this unauthenticated config on a shared daemon.
+listen: 0.0.0.0:8080
+resources:
+  - id: runner_slots
+    capacity_model: lease
+    capacity: 1
