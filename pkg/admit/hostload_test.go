@@ -53,6 +53,10 @@ func TestHostLoadUnknownIsNeverAdmitted(t *testing.T) {
 		"NaN":          fakeLoadavg(t, "NaN 0.1 0.1\n"),
 		"infinite":     fakeLoadavg(t, "-Inf 0.1 0.1\n"),
 		"negative":     fakeLoadavg(t, "-1.0 0.1 0.1\n"),
+		"hexadecimal":  fakeLoadavg(t, "0x0p0 0.1 0.1 1/512 4242\n"),
+		"one number":   fakeLoadavg(t, "0.00\n"),
+		"bad third":    fakeLoadavg(t, "0.00 0.01 busy 1/512 4242\n"),
+		"out of range": fakeLoadavg(t, strings.Repeat("9", 400)+".0 0.1 0.1\n"),
 	}
 	for name, path := range paths {
 		t.Run(name, func(t *testing.T) {
@@ -79,9 +83,9 @@ func TestDecideHostLoadDeferHasNoReset(t *testing.T) {
 
 func TestParseHostLoadConfig(t *testing.T) {
 	good := map[string]float64{
-		"":                                       0,
 		"host_load:\n":                           0,
 		"host_load:\n  max_load_per_core: 1.5\n": 1.5,
+		"---\nhost_load:\n":                      0,
 	}
 	for in, want := range good {
 		got, err := ParseHostLoadConfig([]byte(in))
@@ -90,6 +94,10 @@ func TestParseHostLoadConfig(t *testing.T) {
 		}
 	}
 	for _, in := range []string{
+		"",
+		"# only a comment\n",
+		"host_load:\n---\nhost_load:\n  max_load_per_core: 1\n",
+		"host_load:\n---\nhost_load: [\n",
 		"host_load:\n  max_load_per_core: 0\n",
 		"host_load:\n  max_load_per_core: -1\n",
 		"host_load:\n  max_load_per_core: .nan\n",

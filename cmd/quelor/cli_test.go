@@ -128,6 +128,7 @@ func TestAdmitHostLoad(t *testing.T) {
 	busy := write("busy", "100000.00 0.00 0.00 1/100 1\n")
 	roomy := write("roomy.yaml", "host_load:\n  max_load_per_core: 200000\n")
 	bad := write("bad.yaml", "host_load:\n  max_load: 2\n")
+	empty := write("empty.yaml", "")
 
 	cases := []struct {
 		name     string
@@ -142,6 +143,7 @@ func TestAdmitHostLoad(t *testing.T) {
 		{"config raises the limit", busy, []string{"--config", roomy}, 0, "admit host_load need=1 "},
 		{"unknown load degrades", filepath.Join(dir, "absent"), []string{"--optional"}, 43, "degraded host_load need=1 "},
 		{"bad config", idle, []string{"--config", bad}, 2, ""},
+		{"empty config", idle, []string{"--config", empty}, 2, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

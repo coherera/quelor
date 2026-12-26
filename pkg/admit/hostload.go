@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -33,7 +34,8 @@ type HostLoad struct {
 }
 
 // ParseHostLoadConfig reads max_load_per_core from the host_load section of a
-// YAML config. Unknown fields are rejected. A missing value keeps the default.
+// YAML config. A missing value keeps the default. An empty file, an unknown
+// field and anything after the first YAML document are errors.
 func ParseHostLoadConfig(b []byte) (HostLoad, error) {
 	var cfg struct {
 		HostLoad struct {
@@ -42,8 +44,15 @@ func ParseHostLoadConfig(b []byte) (HostLoad, error) {
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
-	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+	if err := dec.Decode(&cfg); err != nil {
+		if errors.Is(err, io.EOF) {
+			return HostLoad{}, errors.New("the file is empty")
+		}
 		return HostLoad{}, err
+	}
+	var rest yaml.Node
+	if err := dec.Decode(&rest); !errors.Is(err, io.EOF) {
+		return HostLoad{}, errors.New("only one YAML document is allowed")
 	}
 	limit := cfg.HostLoad.MaxLoadPerCore
 	if limit == nil {
@@ -54,6 +63,9 @@ func ParseHostLoadConfig(b []byte) (HostLoad, error) {
 	}
 	return HostLoad{MaxLoadPerCore: *limit}, nil
 }
+
+// loadavgLine matches a line that starts with the 1, 5 and 15 minute averages.
+var loadavgLine = regexp.MustCompile(`^([0-9]+\.[0-9]+) [0-9]+\.[0-9]+ [0-9]+\.[0-9]+(\s|$)`)
 
 // Read compares the 1-minute load average with the limit for this machine.
 // Remaining is the whole units of load left below the limit, never negative.
@@ -76,13 +88,14 @@ func (h HostLoad) Read() (Reading, error) {
 	if err != nil {
 		return out, err
 	}
-	fields := strings.Fields(string(b))
-	if len(fields) == 0 {
-		return out, fmt.Errorf("%s is empty", path)
+	line, _, _ := strings.Cut(string(b), "\n")
+	match := loadavgLine.FindStringSubmatch(line)
+	if match == nil {
+		return out, fmt.Errorf("%s: %.40q is not a load average", path, line)
 	}
-	load, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || !(load >= 0) || math.IsInf(load, 0) {
-		return out, fmt.Errorf("%s: %q is not a load average", path, fields[0])
+	load, err := strconv.ParseFloat(match[1], 64)
+	if err != nil {
+		return out, fmt.Errorf("%s: %w", path, err)
 	}
 	limit := perCore * float64(cores)
 	out.Limit = wholeUnits(limit)
