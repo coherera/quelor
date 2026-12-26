@@ -13,6 +13,7 @@ type Event struct {
 	Resource string
 	At       time.Time
 	Token    string // wake grant token (Kind "wake")
+	Steps    int64  // windows that elapsed (Kind "window-reset")
 }
 
 type circuitMode int
@@ -157,9 +158,10 @@ func (s *resState) addReservation(n int64, now time.Time) bool {
 }
 
 // giveBack settles a reservation.
-// Lease releases the full declared amount. Budget and window models refund
-// max(0, declared-consumed), and a window refund applies only when window is the
-// current window id. GCRA adds the refund back, capped at the effective capacity.
+// Lease releases the full declared amount. Budget and window models move the
+// spend from declared to consumed, in either direction, and a window is adjusted
+// only when window is the current window id. GCRA adds the refund back, capped at
+// the effective capacity.
 func (s *resState) giveBack(declared, consumed int64, window uint64, now time.Time) {
 	if declared < 0 {
 		declared = 0
@@ -175,12 +177,12 @@ func (s *resState) giveBack(declared, consumed int64, window uint64, now time.Ti
 			s.inUse = 0
 		}
 	case resource.ModelHardBudget:
-		s.refundSpend(declared, consumed)
+		s.settleSpend(declared, consumed)
 	case resource.ModelWindowBucket:
 		if window != s.winID {
 			return
 		}
-		s.refundSpend(declared, consumed)
+		s.settleSpend(declared, consumed)
 	case resource.ModelGCRA:
 		refund := declared - consumed
 		if refund <= 0 {
@@ -193,15 +195,30 @@ func (s *resState) giveBack(declared, consumed int64, window uint64, now time.Ti
 	}
 }
 
-func (s *resState) refundSpend(declared, consumed int64) {
-	refund := declared - consumed
-	if refund <= 0 {
+// settleSpend replaces a declared reservation with what was consumed. An overage
+// is charged even past the capacity, so nothing is available until it is covered.
+func (s *resState) settleSpend(declared, consumed int64) {
+	if over := consumed - declared; over > 0 {
+		if s.spent > math.MaxInt64-over {
+			s.spent = math.MaxInt64
+			return
+		}
+		s.spent += over
 		return
 	}
-	s.spent -= refund
+	s.spent -= declared - consumed
 	if s.spent < 0 {
 		s.spent = 0
 	}
+}
+
+// chargesOverage reports whether giveBack spends consumption above the declared
+// amount of a reservation taken in window. A window that has already reset has
+// nothing left to charge, and the other models hold slots or tokens, where only
+// the declared amount counts.
+func (s *resState) chargesOverage(window uint64) bool {
+	return s.model == resource.ModelHardBudget ||
+		(s.model == resource.ModelWindowBucket && window == s.winID)
 }
 
 // observe applies AIMD for lease, hard budget, window, and GCRA.
@@ -232,9 +249,10 @@ func (s *resState) observe(status int, retryAfter time.Duration, now time.Time) 
 		if step < 1 {
 			step = 1
 		}
-		next := s.eff + step
-		if next > s.capacity {
-			next = s.capacity
+		// Compare before adding: eff + step can pass math.MaxInt64.
+		next := s.capacity
+		if step < s.capacity-s.eff {
+			next = s.eff + step
 		}
 		if next == s.eff {
 			return nil
@@ -256,13 +274,16 @@ func (s *resState) setEff(v int64) {
 	}
 }
 
-// Failures are status >= 500 or 429. Any other positive status is a success.
+// circuitFailure reports whether status counts against a circuit: 5xx or 429.
+func circuitFailure(status int) bool { return status >= 500 || status == 429 }
+
+// Failures are given by circuitFailure. Any other positive status is a success.
 // Observations while the breaker is open do not close it; the half-open probe does.
 func (s *resState) observeCircuit(status int, now time.Time) []Event {
 	if status <= 0 {
 		return nil
 	}
-	failure := status >= 500 || status == 429
+	failure := circuitFailure(status)
 	switch s.circ {
 	case modeOpen:
 		return nil
@@ -317,20 +338,24 @@ func (s *resState) probeSettled(ok bool, now time.Time) []Event {
 	return s.tripOpen(now)
 }
 
+// probeReleased frees the probe slot without a verdict, so a half-open circuit
+// stays half-open and admits the next probe.
+func (s *resState) probeReleased() {
+	s.probeInFlight = false
+	s.probeDecided = false
+}
+
 func (s *resState) advance(now time.Time) []Event {
 	var ev []Event
 	if s.model == resource.ModelWindowBucket && s.window > 0 {
 		end := s.windowStart.Add(s.window)
 		if !end.After(now) {
 			steps := int64(now.Sub(s.windowStart) / s.window)
-			base := s.windowStart
-			for i := int64(0); i < steps; i++ {
-				at := base.Add(time.Duration(i+1) * s.window)
-				ev = append(ev, Event{Kind: "window-reset", Resource: s.id, At: at})
-			}
 			s.spent = 0
 			s.winID += uint64(steps)
-			s.windowStart = base.Add(time.Duration(steps) * s.window)
+			s.windowStart = s.windowStart.Add(time.Duration(steps) * s.window)
+			// One event however many windows were missed, at the latest boundary.
+			ev = append(ev, Event{Kind: "window-reset", Resource: s.id, At: s.windowStart, Steps: steps})
 		}
 	}
 	if s.blocked && !s.blockedUntil.IsZero() && !now.Before(s.blockedUntil) {

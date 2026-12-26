@@ -29,7 +29,9 @@ resource; it is not a calendar-month billing boundary.
 ## Acquire, renew, and settle
 
 The examples reserve 1,000 cents from each resource for one unit of work.
-The default local configuration has no authentication token configured. If
+The default local configuration has no authentication token configured, so
+`quelord` prints a warning at startup; without a token it refuses to listen on a
+non-loopback address unless you pass `-insecure-no-auth`. If
 you configure a shared or holder token, send it as a bearer token on every
 lease request.
 
@@ -100,6 +102,25 @@ curl --fail-with-body --silent --show-error \
 
 Settlement is idempotent. A repeated settlement returns the stored result
 with `duplicate: true` and does not release capacity a second time.
+
+## Checkpoint a running session
+
+`quelor renew` tells a long agent session when to save its work. It needs no
+daemon and reads no provider quota: pass it the share of the window that is left.
+
+```sh
+quelor renew --resource model_credits --threshold 0.15 \
+  --remaining 0.12 --reset 2026-12-25T15:00:00Z
+```
+
+| Exit | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | `admit` | Continue. The share left is at or above the threshold (default 0.15). |
+| 45 | `defer` | Checkpoint now and resume after `reset`. |
+| 43 | `degraded` | The reading is missing, malformed, or from a window that has already reset. This is also the result when the share is sufficient but there is no `--reset`: the reading can be outdated. |
+
+Add `--json` for machine output. This checks a reading you supply; to renew a
+lease held in `quelord`, use `quelor lease renew`.
 
 ## Verified daemon output
 
@@ -187,4 +208,7 @@ flag.
 - `hard_budget` refunds the unused portion of the reservation. Consumed
   amounts remain charged against the lifetime budget; refunds do not increase
   the resource's declared capacity.
+- Report real usage even when it is above the reservation. Both models charge
+  the overage and stamp the settle `overspend:<resource>`, except for a lease
+  settled after its window has reset, which is clamped to the reservation.
 - Do not put provider API keys, prompts, or customer data in this example.

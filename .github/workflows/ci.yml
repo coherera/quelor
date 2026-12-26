@@ -17,10 +17,23 @@ jobs:
       - run: go build ./...
       - name: Test commit sign-off checker
         run: bash tests/check-dco.sh
+      - name: Test the CI lease wrapper
+        run: bash tests/quelor-run_test.sh
       - name: Test Python client against quelord
         run: |
           go build -o "$RUNNER_TEMP/quelord" ./cmd/quelord
           QUELORD_BIN="$RUNNER_TEMP/quelord" python3 -m unittest discover -s clients/python/tests
+      # The oldest Node the TypeScript client supports.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 18
+      - name: Test TypeScript client against quelord
+        working-directory: clients/typescript
+        run: |
+          npm ci
+          QUELORD_BIN="$RUNNER_TEMP/quelord" npm test
+      - name: Test the Claude Agent SDK example
+        run: python3 -m unittest discover -s examples/agents/claude-agent-sdk
       - name: Check offline MCP admission demo
         run: |
           go build -o "$RUNNER_TEMP/quelor" ./cmd/quelor

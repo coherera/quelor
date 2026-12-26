@@ -113,6 +113,55 @@ func TestAdmitEndToEnd(t *testing.T) {
 	}
 }
 
+func TestAdmitHostLoad(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	old := loadavgPath
+	t.Cleanup(func() { loadavgPath = old })
+	idle := write("idle", "0.00 0.00 0.00 1/100 1\n")
+	busy := write("busy", "100000.00 0.00 0.00 1/100 1\n")
+	roomy := write("roomy.yaml", "host_load:\n  max_load_per_core: 200000\n")
+	bad := write("bad.yaml", "host_load:\n  max_load: 2\n")
+	empty := write("empty.yaml", "")
+
+	cases := []struct {
+		name     string
+		loadavg  string
+		extra    []string
+		wantExit int
+		stdout   string
+	}{
+		{"idle admits", idle, nil, 0, "admit host_load need=1 "},
+		{"busy defers when optional", busy, []string{"--optional"}, 42, "defer host_load need=1 remaining=0 "},
+		{"busy degrades when required", busy, nil, 43, "degraded host_load need=1 remaining=0 "},
+		{"config raises the limit", busy, []string{"--config", roomy}, 0, "admit host_load need=1 "},
+		{"unknown load degrades", filepath.Join(dir, "absent"), []string{"--optional"}, 43, "degraded host_load need=1 "},
+		{"bad config", idle, []string{"--config", bad}, 2, ""},
+		{"empty config", idle, []string{"--config", empty}, 2, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loadavgPath = tc.loadavg
+			args := append([]string{"admit", "--resource", "host_load", "--need", "1"}, tc.extra...)
+			code, stdout, stderr := execCLI(t, args, "", nil)
+			if code != tc.wantExit || !strings.HasPrefix(stdout, tc.stdout) || (tc.stdout == "" && stdout != "") {
+				t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+		})
+	}
+
+	code, _, stderr := execCLI(t, []string{"admit", "--resource", "github_api", "--need", "1", "--config", roomy}, "", nil)
+	if code != 2 || !strings.Contains(stderr, "--config only applies") {
+		t.Fatalf("exit=%d stderr=%q", code, stderr)
+	}
+}
+
 func TestAdmitJSONDeferReason(t *testing.T) {
 	srv := rateServer(t, http.StatusOK, 10, "")
 	dir := t.TempDir()
@@ -268,6 +317,38 @@ func TestClassify(t *testing.T) {
 	})
 }
 
+func TestClassifyJSON(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		log  string
+		want string
+	}{
+		{"resource", []string{"--http-status", "429"}, "", "resource-exhausted"},
+		{"dependency", []string{"--http-status", "503"}, "", "dependency-unavailable"},
+		{"flaky", []string{"--exit-code", "1"}, "runner has received a shutdown signal", "flaky"},
+		{"defect", []string{"--exit-code", "1"}, "AssertionError", "real-defect"},
+		{"unknown", []string{"--exit-code", "1"}, "unrecognized failure", "unknown"},
+		{"success", nil, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"classify", "--json"}, tc.args...)
+			code, stdout, stderr := execCLI(t, args, tc.log, nil)
+			if code != 0 || stderr != "" {
+				t.Fatalf("exit %d stderr %q stdout %q", code, stderr, stdout)
+			}
+			var got map[string]string
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatal(err)
+			}
+			if class, ok := got["failure_class"]; !ok || class != tc.want {
+				t.Fatalf("failure_class = %q (present: %v), want %q", class, ok, tc.want)
+			}
+		})
+	}
+}
+
 func TestReplayAndVersion(t *testing.T) {
 	dir := t.TempDir()
 	tracePath := filepath.Join(dir, "t.jsonl")
@@ -330,6 +411,10 @@ func TestUsage(t *testing.T) {
 		{"admit missing need", []string{"admit", "--resource", "github_api"}},
 		{"admit missing resource", []string{"admit", "--need", "1"}},
 		{"admit extra", []string{"admit", "--resource", "github_api", "--need", "1", "nope"}},
+		{"renew missing resource", []string{"renew", "--remaining", "0.5"}},
+		{"renew threshold zero", []string{"renew", "--resource", "m", "--threshold", "0"}},
+		{"renew threshold percent", []string{"renew", "--resource", "m", "--threshold", "15"}},
+		{"renew extra", []string{"renew", "--resource", "m", "nope"}},
 		{"classify bad flag", []string{"classify", "--exit-code", "nope"}},
 		{"replay missing flags", []string{"replay"}},
 		{"replay missing decider", []string{"replay", "--trace", "t.jsonl"}},

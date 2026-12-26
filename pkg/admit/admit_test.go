@@ -337,6 +337,65 @@ func TestClientReadErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("secondary rate limit", func(t *testing.T) {
+		setNow(t, time.Date(2015, 10, 21, 7, 27, 0, 0, time.UTC))
+		// The message GitHub documents for a secondary rate limit.
+		const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`
+		const forbidden = `{"message":"Resource not accessible by integration"}`
+		tests := []struct {
+			name      string
+			status    int
+			header    string
+			body      string
+			secondary bool
+			wait      int64
+		}{
+			{"403 with seconds and message", http.StatusForbidden, "60", secondary, true, 60},
+			{"429 with seconds and message", http.StatusTooManyRequests, "60", secondary, true, 60},
+			{"429 with HTTP date", http.StatusTooManyRequests, "Wed, 21 Oct 2015 07:28:00 GMT", "", true, 60},
+			{"429 with past HTTP date", http.StatusTooManyRequests, "Wed, 21 Oct 2015 07:00:00 GMT", "", true, 0},
+			{"403 with message only", http.StatusForbidden, "", secondary, true, 0},
+			{"429 with malformed header", http.StatusTooManyRequests, "soon", secondary, true, 0},
+			{"403 for another reason", http.StatusForbidden, "", forbidden, false, 0},
+			{"503 with seconds", http.StatusServiceUnavailable, "60", "", false, 0},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if tt.header != "" {
+						w.Header().Set("Retry-After", tt.header)
+					}
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(tt.body))
+				}))
+				t.Cleanup(srv.Close)
+				c := &Client{BaseURL: srv.URL, Token: token, HTTP: srv.Client()}
+				reading, err := c.Read(context.Background(), "github_api")
+
+				optional := Decide(reading, err, 50, true)
+				verdict, exit := verdictDegraded, exitDegraded
+				if tt.secondary {
+					verdict, exit = verdictDefer, exitDefer
+				}
+				if optional.Verdict != verdict || optional.Exit != exit {
+					t.Fatalf("optional: %s/%d, want %s/%d (%s)", optional.Verdict, optional.Exit, verdict, exit, optional.Reason)
+				}
+				required := Decide(reading, err, 50, false)
+				if required.Verdict != verdictDegraded || required.Exit != exitDegraded {
+					t.Fatalf("required: %s/%d (%s)", required.Verdict, required.Exit, required.Reason)
+				}
+				for _, got := range []Result{optional, required} {
+					if strings.HasPrefix(got.Reason, "secondary_rate_limit: ") != tt.secondary {
+						t.Fatalf("reason %q, want secondary %v", got.Reason, tt.secondary)
+					}
+					if got.RetryAfterSeconds != tt.wait || got.known {
+						t.Fatalf("retry after %d known %v, want %d false", got.RetryAfterSeconds, got.known, tt.wait)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("malformed json", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)

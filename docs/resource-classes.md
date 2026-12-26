@@ -34,9 +34,9 @@ from files (`resource_files:`).
 | --- | --- | --- |
 | `id` | Resource id, the key used in `Envelope.Demands`. Required. | |
 | `capacity_model` | One of the five models below. Required. | |
-| `capacity` | Declared capacity. Must be above 0, except `circuit`, where 0 is allowed. | |
+| `capacity` | Declared capacity. Must be above 0, except `circuit`, where 0 is allowed. At most 2^53 for `gcra`. | |
 | `window` | Duration string. Required above 0 for `gcra` and `window_bucket`. | |
-| `freshness_ttl` | A reading older than this is stale. 0 means never stale. | 0 |
+| `freshness_ttl` | A reading older than this is stale and is not usable capacity. 0 means the default, 60s. It used to mean never stale; to get close to that, set a long duration. | 60s |
 | `unknown_policy` | What to do when a reading is unknown or stale. | `defer_short` |
 | `min_capacity` | Floor for AIMD shrinking. Must not exceed `capacity` for models that use AIMD. The `circuit` model does not use this floor. | 1 |
 | `failure_threshold` | Consecutive failures that open a circuit. | 3 |
@@ -47,10 +47,10 @@ from files (`resource_files:`).
 | Model | Behavior |
 | --- | --- |
 | `lease` | Concurrent slots. A lease holds its declared quantity until settle or expiry, then releases all of it. Available is effective capacity minus in-use. |
-| `hard_budget` | A spend counter that never refills. Settle refunds only `declared - consumed`. Available is effective capacity minus spent. |
-| `window_bucket` | Like a budget, but spent resets to 0 each `window`. A settle refunds unused quantity only if the lease was taken in the current window. |
+| `hard_budget` | A spend counter that never refills. Settle refunds `declared - consumed`; consumption above the declared amount is charged too, even past capacity. Available is effective capacity minus spent, never below 0. |
+| `window_bucket` | Like a budget, but spent resets to 0 each `window`. A settle refunds unused quantity, or charges an overage, only if the lease was taken in the current window. |
 | `gcra` | A token bucket refilled continuously: `capacity` tokens per `window`. Unused tokens are refunded on settle, capped at capacity. |
-| `circuit` | A dependency breaker. Closed admits freely. After `failure_threshold` consecutive failures (HTTP 5xx or 429 observed) it opens and refuses for `open_for`, then goes half-open and admits one probe. A successful probe closes it; a failed one reopens it. Observations while open do not close it. |
+| `circuit` | A dependency breaker. Closed admits freely. After `failure_threshold` consecutive failures (HTTP 5xx or 429 observed, or a settle classed `dependency_unavailable`) it opens and refuses for `open_for`, then goes half-open and admits one probe. A successful probe closes it; a failed one reopens it. A probe settled without an outcome or an observation decides nothing, and the next one is admitted. Observations while open do not close it. |
 
 AIMD applies to `lease`, `hard_budget`, `window_bucket` and `gcra`. HTTP 429 or 503
 halves the effective capacity (never below `min_capacity`); each 2xx or 3xx observation
@@ -85,7 +85,8 @@ freshness; a probe error yields an unknown reading and `available` is forced to 
 `unknown_policy` matter when you embed the engine and pass readers to
 `resource.Registry.Register`. For a live external reading without a daemon, use
 `quelor admit` against GitHub's rate limits (`github_api`, `github_search`,
-`github_graphql`, `github_code_search`), which reads `/rate_limit` per call.
+`github_graphql`, `github_code_search`), which reads `/rate_limit` per call, or against
+`host_load`, which reads `/proc/loadavg`.
 
 ## Runner slots
 

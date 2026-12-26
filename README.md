@@ -36,13 +36,13 @@ Real output from a run of this command:
 admit github_api need=50 remaining=4823 reset=2026-11-01T09:31:10Z
 ```
 
-Exit codes: `0` admit (enough budget), `42` defer (not enough budget and you passed `--optional`), `43` degraded (not enough budget for a required demand, or the reading is unknown, for example no token). Unknown is never treated as available. Add `--json` for machine output.
+Exit codes: `0` admit (enough budget), `42` defer (not enough budget and you passed `--optional`), `43` degraded (not enough budget for a required demand, or the reading is unknown, for example no token). Unknown is never treated as available. A GitHub secondary rate limit also gives `42` with `--optional` (`43` without); its reason starts with `secondary_rate_limit`. Add `--json` for machine output, including `retry_after_seconds` when GitHub says how long to wait.
 
 ## The problem
 
 CI pipelines and agent sessions start work against budgets they never check: API rate windows, runner slots, model credit windows, dollar caps, and dependencies that are already down. The result is a wall of red that is not defects, paged humans who cannot fix a 429, and reruns that spend the same empty bucket twice.
 
-Quelor admits work against machine resources: API budgets, executor slots, model credit windows, dollar budgets, dependency health. Each resource is declared as a YAML manifest with one of five capacity models ([docs/resource-classes.md](docs/resource-classes.md)). The GitHub Action and `quelor admit` check one live GitHub rate-limit reading, with no daemon; `quelord` holds many resources and arbitrates between many holders.
+Quelor admits work against machine resources: API budgets, executor slots, model credit windows, dollar budgets, dependency health. Each resource is declared as a YAML manifest with one of five capacity models ([docs/resource-classes.md](docs/resource-classes.md)). The GitHub Action and `quelor admit` check one live reading (a GitHub rate limit or, for the CLI, this machine's load), with no daemon; `quelord` holds many resources and arbitrates between many holders.
 
 ## Quickstart (GitHub Action)
 
@@ -72,6 +72,40 @@ admit github_api need=50 remaining=4950 reset=2026-10-31T15:00:00Z
 Exit codes are as in "Try it in 2 minutes" above. The Action keeps the existing `verdict` and `remaining` outputs. Gate later steps on `steps.gate.outputs.verdict == 'admit'`. Set `fail-on-defer: 'true'` to fail on `defer` or `degraded`.
 
 **Verdict names.** The engine's lease verdicts (`ADMIT`, `DEFER`, `SHED`, `DENY`; [docs/architecture.md](docs/architecture.md)) and the Action/CLI verdicts (`admit`, `defer`, `degraded`) are separate vocabularies, because the CLI does not run the engine. `admit` and `defer` mean what `ADMIT` and `DEFER` mean; `degraded` is a refusal of a required demand or an unknown reading and has no exact engine twin (closest: `DENY`). `SHED` (dropped by coalescing) exists only in the engine.
+
+To classify a completed execution, set `command: classify` and supply its
+`exit-code`, `http-status`, `timed-out` or `log-file` as appropriate. The step fails if
+`timed-out` is anything other than `true` or `false`.
+
+```yaml
+- name: Classify the execution
+  id: classify
+  uses: coherera/quelor@v0
+  with:
+    command: classify
+    http-status: '429'
+```
+
+The Action exports `failure_class`, using the same five classes as the CLI.
+It is empty for a successful execution. The equivalent machine-readable CLI
+invocation is `quelor classify --http-status 429 --json`, which emits
+`{"failure_class":"resource-exhausted"}`.
+
+### Machine load
+
+On Linux, `host_load` checks this machine before a heavy local command starts, which helps when several agents share one host:
+
+```
+quelor admit --resource host_load --need 1 --optional --config quelor.yaml && npm test
+```
+
+```yaml
+# quelor.yaml
+host_load:
+  max_load_per_core: 2.5   # the default
+```
+
+One unit is one point of load. `remaining` is `max_load_per_core` times the core count, minus the 1-minute load average from `/proc/loadavg`, rounded down. If that file cannot be read, as on macOS and Windows, the verdict is `degraded`. The load average takes a while to rise, so commands started within seconds of each other can all be admitted.
 
 ## Stop the agent tool stampede: `quelor mcp`
 
@@ -139,9 +173,20 @@ go install github.com/coherera/quelor/cmd/quelord@latest
 quelord -config examples/quelord.yaml
 ```
 
-[examples/quelord.yaml](examples/quelord.yaml) is a minimal valid config (two resources, listening on 127.0.0.1:8080); `curl 127.0.0.1:8080/healthz` confirms it is up.
+[examples/quelord.yaml](examples/quelord.yaml) is a minimal valid config (two resources, listening on 127.0.0.1:8080); `curl 127.0.0.1:8080/healthz` confirms it is up. Without a token, `quelord` prints a warning, and it refuses to start on a non-loopback address: set `shared_token_env` or `holder_tokens`, or pass `-insecure-no-auth`.
 
 Endpoints: `POST /v1/lease/acquire`, `/v1/lease/renew`, `/v1/lease/settle`, `/v1/observe` (same token as the lease calls), `GET /healthz`, `GET /metrics`. Resource classes are declared as YAML manifests ([docs/resource-classes.md](docs/resource-classes.md)).
+
+Lease from any shell, CI system or agent wrapper with `quelor lease`:
+
+```
+export QUELOR_URL=http://127.0.0.1:8080
+quelor lease acquire --holder ci --unit build-42 --demand runner_slots=1 --wait 10m
+# ... run the work, then:
+quelor lease settle --holder ci --lease <lease_id> --exit-code 0
+```
+
+Exit codes match `quelor admit`: 0 admit, 42 defer or shed, 43 degraded (the daemon could not be reached or read; never an admit), 44 denied. `--wait` retries a deferral until the daemon admits it or the time runs out. The holder token comes from `$QUELOR_TOKEN`, never a flag. [examples/workflows/runner-slot-lease.yml](examples/workflows/runner-slot-lease.yml) shares a pool of slots between GitHub Actions jobs, with bot PRs at `maintenance` priority.
 
 ## Status
 
@@ -154,6 +199,8 @@ Hosted multi-tenant cells from ARAMAI. Nothing in this repository depends on the
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions are accepted under the Developer Certificate of Origin (`git commit -s`). Security reports: [SECURITY.md](SECURITY.md). Governance: [GOVERNANCE.md](GOVERNANCE.md). Trademarks: [TRADEMARKS.md](TRADEMARKS.md). Starter work: [docs/good-first-issues.md](docs/good-first-issues.md).
+
+**Bring Quelor to your stack.** GitLab CI, Buildkite, CircleCI, Jenkins, Kubernetes, LiteLLM, a TypeScript client, LangGraph and agent-SDK examples are all open and labelled [`integration`](https://github.com/coherera/quelor/labels/integration). Most are small. Start with [docs/integrations.md](docs/integrations.md) and [docs/adding-an-adapter.md](docs/adding-an-adapter.md).
 
 ---
 

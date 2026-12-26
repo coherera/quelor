@@ -64,6 +64,23 @@ func TestAcquireRefusalIsTypedAndTraced(t *testing.T) {
 	}
 }
 
+func TestAcquireEmptyDemandsIsDenied(t *testing.T) {
+	for name, demands := range map[string]map[string]int64{"nil": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _ := newTestEngine(t, baseClock(), []resource.Manifest{
+				manifest("slots", resource.ModelLease, 1, resource.UnknownHoldCursor),
+			}, nil, nil)
+			res, err := e.AcquireLease(context.Background(), quelor.AcquireRequest{Envelope: work("u", "h1", demands, "")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Verdict.Kind != quelor.Deny || res.Verdict.Reason != "invalid-envelope:demands" || res.Lease != nil {
+				t.Fatalf("result %+v", res)
+			}
+		})
+	}
+}
+
 func TestAcquireReplayDoesNotDoubleReserve(t *testing.T) {
 	clk := baseClock()
 	e, _, _ := newTestEngine(t, clk, []resource.Manifest{

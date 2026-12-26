@@ -142,12 +142,20 @@ func (p UnknownPolicy) Verdict() quelor.VerdictKind {
 	}
 }
 
-// WithDefaults fills zero-valued policy, AIMD floor, circuit threshold, and open_for.
-// Zero means "unset": min_capacity 1, failure_threshold 3, open_for 30s,
-// unknown_policy defer_short. The same defaults apply for every capacity model.
+// DefaultFreshnessTTL is how long a reading stays usable when the manifest does
+// not say, so that a reader stuck on an old value stops counting as capacity.
+const DefaultFreshnessTTL = Duration(60 * time.Second)
+
+// WithDefaults fills zero-valued policy, freshness TTL, AIMD floor, circuit
+// threshold, and open_for. Zero means "unset": freshness_ttl 60s, min_capacity 1,
+// failure_threshold 3, open_for 30s, unknown_policy defer_short. The same
+// defaults apply for every capacity model.
 func (m *Manifest) WithDefaults() {
 	if m.UnknownPolicy == "" {
 		m.UnknownPolicy = UnknownDeferShort
+	}
+	if m.FreshnessTTL == 0 {
+		m.FreshnessTTL = DefaultFreshnessTTL
 	}
 	if m.MinCapacity == 0 {
 		m.MinCapacity = 1
@@ -159,6 +167,10 @@ func (m *Manifest) WithDefaults() {
 		m.OpenFor = Duration(30 * time.Second)
 	}
 }
+
+// maxBucketCapacity is 2^53. The gcra bucket counts tokens in a float64, which
+// cannot tell neighbouring integers apart above that.
+const maxBucketCapacity = 1 << 53
 
 // Validate checks the manifest. Zero-valued defaults are applied on a copy,
 // so Validate does not mutate the receiver. hard_budget with hold_cursor is
@@ -179,6 +191,9 @@ func (m Manifest) Validate() error {
 		}
 	} else if m.Capacity <= 0 {
 		return fmt.Errorf("%w: capacity must be > 0", ErrInvalidManifest)
+	}
+	if m.CapacityModel == ModelGCRA && m.Capacity > maxBucketCapacity {
+		return fmt.Errorf("%w: gcra capacity must be <= %d", ErrInvalidManifest, int64(maxBucketCapacity))
 	}
 	needsWindow := m.CapacityModel == ModelGCRA || m.CapacityModel == ModelWindowBucket
 	if needsWindow && m.Window <= 0 {

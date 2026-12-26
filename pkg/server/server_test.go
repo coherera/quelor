@@ -482,9 +482,10 @@ func TestDeferWhileCapacityHeld(t *testing.T) {
 func TestAuthUnauthenticated(t *testing.T) {
 	h := handlerFor(t, server.Config{
 		Decider:     server.DeciderConfig{Mode: "reference"},
+		Resources:   mustManifests(t, manifestSlots4),
 		SharedToken: "secret",
 	})
-	body := acquireBody(quelor.Envelope{UnitID: "u", TenantID: "ten", HolderID: "h", Demands: map[string]int64{}})
+	body := acquireBody(quelor.Envelope{UnitID: "u", TenantID: "ten", HolderID: "h", Demands: map[string]int64{"slots": 1}})
 	tests := []struct {
 		name  string
 		token string
