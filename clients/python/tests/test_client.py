@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from quelor_client import Client, Deferred, Degraded, Denied, QuelorError  # noqa: E402
+from quelor_client import Client, Deferred, Degraded, Denied, QuelorError, observe_response  # noqa: E402
 
 
 class _Fake(BaseHTTPRequestHandler):
@@ -353,6 +353,12 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(b.id)
         out = b.settle(exit_code=0)
         self.assertEqual(out["lease_id"], b.id)
+
+    def test_observed_429_blocks_every_holder(self):
+        got = observe_response(Client(self.url, holder="ci"), "runner_slots", 429, {"retry-after": "60"})
+        self.assertEqual(got.retry_after_seconds, 60.0)
+        with self.assertRaises(Deferred):
+            Client(self.url, holder="other").acquire("b", {"runner_slots": 1})
 
     def test_unknown_resource_is_denied(self):
         with self.assertRaises(Denied):
