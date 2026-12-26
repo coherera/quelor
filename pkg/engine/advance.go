@@ -17,6 +17,8 @@ const runPoll = 250 * time.Millisecond
 // expiry, then waiter wakes. It returns the events it applied and is a no-op
 // when nothing is due.
 func (e *Engine) Advance(now time.Time) []Event {
+	var traces traceQueue
+	defer e.flushTraces(&traces)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -24,7 +26,7 @@ func (e *Engine) Advance(now time.Time) []Event {
 	for _, id := range sortedMapKeys(e.res) {
 		evs = append(evs, e.res[id].advance(now)...)
 	}
-	evs = append(evs, e.expireLeasesLocked(now)...)
+	evs = append(evs, e.expireLeasesLocked(&traces, now)...)
 	evs = append(evs, e.expireTicketsLocked(now)...)
 	evs = append(evs, e.wakeWaitersLocked(now)...)
 	e.emit(evs...)
@@ -33,7 +35,7 @@ func (e *Engine) Advance(now time.Time) []Event {
 
 // expireLeasesLocked reclaims every active lease with ExpiresAt <= now.
 // A nil consumed map means the reservation was unused (consumed == declared).
-func (e *Engine) expireLeasesLocked(now time.Time) []Event {
+func (e *Engine) expireLeasesLocked(q *traceQueue, now time.Time) []Event {
 	recs := make([]*leaseRec, 0, len(e.leases))
 	for _, rec := range e.leases {
 		if rec == nil || rec.lease.ExpiresAt.After(now) {
@@ -67,11 +69,10 @@ func (e *Engine) expireLeasesLocked(now time.Time) []Event {
 		if consumed == nil {
 			consumed = copyAmounts(declared)
 		}
-		e.writeTrace(trace.Record{
+		e.queueTrace(q, trace.Record{
 			TS:            now.UTC().Format(time.RFC3339Nano),
 			Op:            trace.OpExpire,
 			DecisionRef:   decisionRef,
-			EnvelopeHash:  trace.HashEnvelope(env),
 			Envelope:      &env,
 			HolderID:      holderID,
 			TenantID:      tenantID,

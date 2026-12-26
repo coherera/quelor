@@ -158,9 +158,10 @@ func (s *resState) addReservation(n int64, now time.Time) bool {
 }
 
 // giveBack settles a reservation.
-// Lease releases the full declared amount. Budget and window models refund
-// max(0, declared-consumed), and a window refund applies only when window is the
-// current window id. GCRA adds the refund back, capped at the effective capacity.
+// Lease releases the full declared amount. Budget and window models move the
+// spend from declared to consumed, in either direction, and a window is adjusted
+// only when window is the current window id. GCRA adds the refund back, capped at
+// the effective capacity.
 func (s *resState) giveBack(declared, consumed int64, window uint64, now time.Time) {
 	if declared < 0 {
 		declared = 0
@@ -176,12 +177,12 @@ func (s *resState) giveBack(declared, consumed int64, window uint64, now time.Ti
 			s.inUse = 0
 		}
 	case resource.ModelHardBudget:
-		s.refundSpend(declared, consumed)
+		s.settleSpend(declared, consumed)
 	case resource.ModelWindowBucket:
 		if window != s.winID {
 			return
 		}
-		s.refundSpend(declared, consumed)
+		s.settleSpend(declared, consumed)
 	case resource.ModelGCRA:
 		refund := declared - consumed
 		if refund <= 0 {
@@ -194,15 +195,30 @@ func (s *resState) giveBack(declared, consumed int64, window uint64, now time.Ti
 	}
 }
 
-func (s *resState) refundSpend(declared, consumed int64) {
-	refund := declared - consumed
-	if refund <= 0 {
+// settleSpend replaces a declared reservation with what was consumed. An overage
+// is charged even past the capacity, so nothing is available until it is covered.
+func (s *resState) settleSpend(declared, consumed int64) {
+	if over := consumed - declared; over > 0 {
+		if s.spent > math.MaxInt64-over {
+			s.spent = math.MaxInt64
+			return
+		}
+		s.spent += over
 		return
 	}
-	s.spent -= refund
+	s.spent -= declared - consumed
 	if s.spent < 0 {
 		s.spent = 0
 	}
+}
+
+// chargesOverage reports whether giveBack spends consumption above the declared
+// amount of a reservation taken in window. A window that has already reset has
+// nothing left to charge, and the other models hold slots or tokens, where only
+// the declared amount counts.
+func (s *resState) chargesOverage(window uint64) bool {
+	return s.model == resource.ModelHardBudget ||
+		(s.model == resource.ModelWindowBucket && window == s.winID)
 }
 
 // observe applies AIMD for lease, hard budget, window, and GCRA.

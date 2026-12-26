@@ -418,6 +418,93 @@ func TestHardBudgetRefundsUnconsumed(t *testing.T) {
 	}
 }
 
+func TestSettleChargesOverspend(t *testing.T) {
+	for _, model := range []resource.CapacityModel{resource.ModelHardBudget, resource.ModelWindowBucket} {
+		t.Run(string(model), func(t *testing.T) {
+			clk := baseClock()
+			usd := manifest("usd", model, 100, resource.UnknownDeny)
+			if model == resource.ModelWindowBucket {
+				usd.Window = resource.Duration(time.Hour)
+			}
+			e, tw, _ := newTestEngine(t, clk, []resource.Manifest{
+				usd,
+				manifest("slots", resource.ModelLease, 4, resource.UnknownHoldCursor),
+			}, nil, nil)
+			lease := acquireLease(t, e, work("u", "h1", map[string]int64{"usd": 10, "slots": 1}, ""), "")
+			req := quelor.SettleRequest{
+				LeaseID:  lease.ID,
+				HolderID: "h1",
+				Consumed: map[string]int64{"usd": 1000, "slots": 3},
+			}
+			first, err := e.SettleLease(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := e.SettleLease(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !again.Duplicate {
+				t.Fatal("second settle is not a duplicate")
+			}
+			for _, got := range []quelor.SettleResult{first, again} {
+				if got.Consumed["usd"] != 1000 || got.Delta["usd"] != -990 {
+					t.Fatalf("overspend not reported: %+v", got)
+				}
+				if got.Consumed["slots"] != 1 || got.Delta["slots"] != 0 {
+					t.Fatalf("lease model not clamped: %+v", got)
+				}
+				if len(got.Stamps) != 1 || got.Stamps[0] != "overspend:usd" {
+					t.Fatalf("stamps = %v", got.Stamps)
+				}
+			}
+			recs := tw.Records()
+			if last := recs[len(recs)-1]; len(last.Stamps) != 1 || last.Stamps[0] != "overspend:usd" || last.Consumed["usd"] != 1000 {
+				t.Fatalf("trace = %+v", last)
+			}
+			if k := acquireVerdict(t, e, work("next", "h2", map[string]int64{"usd": 1}, "")); k == quelor.Admit {
+				t.Fatal("admitted on an overspent budget")
+			}
+			if k := acquireVerdict(t, e, work("slots", "h2", map[string]int64{"slots": 4}, "")); k != quelor.Admit {
+				t.Fatalf("slots not released: %s", k)
+			}
+		})
+	}
+}
+
+func TestSettleOverspendAfterWindowReset(t *testing.T) {
+	clk := baseClock()
+	usd := manifest("usd", resource.ModelWindowBucket, 100, resource.UnknownDeny)
+	usd.Window = resource.Duration(time.Second)
+	e, tw, _ := newTestEngine(t, clk, []resource.Manifest{usd}, nil, nil)
+	lease := acquireLease(t, e, work("u", "h1", map[string]int64{"usd": 10}, ""), "")
+	taken := e.res["usd"].winID
+	clk.t = clk.t.Add(1500 * time.Millisecond)
+	e.Advance(clk.Now())
+	if e.res["usd"].winID == taken {
+		t.Fatal("window did not reset")
+	}
+
+	got, err := e.SettleLease(context.Background(), quelor.SettleRequest{
+		LeaseID:  lease.ID,
+		HolderID: "h1",
+		Consumed: map[string]int64{"usd": 1000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing was charged, so the settle must not claim an overspend.
+	if got.Consumed["usd"] != 10 || got.Delta["usd"] != 0 || len(got.Stamps) != 0 {
+		t.Fatalf("settlement = %+v", got)
+	}
+	if rec, ok := findTrace(tw.Records(), trace.OpSettle); !ok || rec.Consumed["usd"] != 10 || len(rec.Stamps) != 0 {
+		t.Fatalf("trace = %+v", rec)
+	}
+	if k := acquireVerdict(t, e, work("next", "h2", map[string]int64{"usd": 100}, "")); k != quelor.Admit {
+		t.Fatalf("new window was charged: %s", k)
+	}
+}
+
 func TestSettleClassifiesRateLimitLog(t *testing.T) {
 	clk := baseClock()
 	e, tw, _ := newTestEngine(t, clk, []resource.Manifest{

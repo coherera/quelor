@@ -35,6 +35,8 @@ func (e *Engine) AcquireLease(ctx context.Context, req quelor.AcquireRequest) (q
 	start := e.now()
 	ctx, span := e.tracer.Start(ctx, "quelor.acquire")
 	defer span.End()
+	var traces traceQueue
+	defer e.flushTraces(&traces)
 	env := req.Envelope
 	env.Demands = settleCloneI64(req.Envelope.Demands)
 	span.SetAttributes(
@@ -55,7 +57,7 @@ func (e *Engine) AcquireLease(ctx context.Context, req quelor.AcquireRequest) (q
 			o.traceID = traceID
 		}
 		e.countVerdict(o.verdict.Kind)
-		e.writeAcquireTrace(env, o)
+		e.queueAcquireTrace(&traces, env, o)
 		span.SetAttributes(attribute.String("quelor.verdict", string(o.verdict.Kind)))
 		return quelor.AcquireResult{Verdict: o.verdict, Lease: o.lease, DecisionRef: o.dref}, nil
 	}
@@ -478,8 +480,10 @@ func (e *Engine) clearTicketsLocked(unit string) {
 	}
 }
 
-func (e *Engine) writeAcquireTrace(env quelor.Envelope, o acquireOut) {
+func (e *Engine) queueAcquireTrace(q *traceQueue, env quelor.Envelope, o acquireOut) {
 	v := o.verdict
+	// The stored lease keeps env, so the record needs its own map.
+	env.Demands = settleCloneI64(env.Demands)
 	var leaseID, holder, tenant string
 	var declared map[string]int64
 	holder, tenant = env.HolderID, env.TenantID
@@ -492,11 +496,10 @@ func (e *Engine) writeAcquireTrace(env quelor.Envelope, o acquireOut) {
 	if o.resp.Status != "" {
 		mode = settleTraceMode(o.resp.Mode)
 	}
-	e.writeTrace(trace.Record{
+	e.queueTrace(q, trace.Record{
 		Op:            trace.OpAcquire,
 		DecisionRef:   o.dref,
 		TraceID:       o.traceID,
-		EnvelopeHash:  trace.HashEnvelope(env),
 		Envelope:      &env,
 		HolderID:      holder,
 		TenantID:      tenant,
