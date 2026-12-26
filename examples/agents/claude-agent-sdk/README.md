@@ -65,3 +65,11 @@ python examples/agents/claude-agent-sdk/run.py "Summarise the open TODOs in this
    is no cost, for example after a crash, the whole reservation counts as used.
 
 `total_cost_usd` is the SDK's own estimate, not your bill.
+
+## Test it
+
+The tests use scripted sessions and a fake client, so they need nothing else:
+
+```sh
+python -m unittest discover -s examples/agents/claude-agent-sdk
+```
