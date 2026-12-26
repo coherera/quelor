@@ -94,11 +94,40 @@ func (s *srv) renew(w http.ResponseWriter, r *http.Request) {
 	writeDecision(w, res.Verdict, res)
 }
 
+type settleOutcome struct {
+	ExitCode   *int   `json:"exit_code"`
+	HTTPStatus *int   `json:"http_status"`
+	TimedOut   *bool  `json:"timed_out"`
+	Log        string `json:"log"`
+}
+
+func (o *settleOutcome) executionOutcome() *quelor.ExecutionOutcome {
+	if o == nil || (o.ExitCode == nil && o.HTTPStatus == nil && o.TimedOut == nil) {
+		return nil
+	}
+	out := &quelor.ExecutionOutcome{Log: o.Log}
+	if o.ExitCode != nil {
+		out.ExitCode = *o.ExitCode
+	}
+	if o.HTTPStatus != nil {
+		out.HTTPStatus = *o.HTTPStatus
+	}
+	if o.TimedOut != nil {
+		out.TimedOut = *o.TimedOut
+	}
+	return out
+}
+
 func (s *srv) settle(w http.ResponseWriter, r *http.Request) {
-	var req quelor.SettleRequest
-	if !s.decodeJSON(w, r, &req) {
+	var body struct {
+		quelor.SettleRequest
+		Outcome *settleOutcome `json:"outcome"`
+	}
+	if !s.decodeJSON(w, r, &body) {
 		return
 	}
+	req := body.SettleRequest
+	req.Outcome = body.Outcome.executionOutcome()
 	req.Token = bearerToken(r)
 	res, err := s.be.SettleLease(r.Context(), req)
 	if err != nil {
