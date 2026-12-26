@@ -73,14 +73,18 @@ if feedback and feedback.retry_after_seconds is None:
     print("limit reported, but the provider gave no usable wait")
 ```
 
-It reports a 429 or 503, and a 403 that has `retry-after` or a remaining count
-that is 0 or cannot be read (sent as 429). Anything else returns `None` and sends
+It reports a 429 or 503. It also reports a 403 (sent as 429) that has `retry-after`
+or any rate-limit header, unless every limit shows quota left. Anything else returns `None` and sends
 nothing. A 403 whose counts all show quota left is a refused permission, not a
 limit, so it does not slow other holders down. A GitHub secondary limit that shows only in the response body cannot be
 detected from headers; call `q.observe` yourself.
 
-The wait comes from `retry-after`, else from the latest `x-ratelimit-reset*` or
-`anthropic-ratelimit-*-reset`, skipping a limit that says it has quota left. If a
+Limit headers are known by their shape, not from a list: `x-ratelimit-remaining-minute`,
+`anthropic-ratelimit-tokens-reset` and `ratelimit-reset` all work.
+
+The wait comes from `retry-after` or `retry-after-ms`, else from the latest reset of a
+limit that has nothing left. If every count shows quota left, the request needed more
+than that, and the latest reset is used. If a
 header is repeated with different values, the longest wait is used. A wait over 24
 hours is sent as 24 hours, the most the daemon accepts.
 

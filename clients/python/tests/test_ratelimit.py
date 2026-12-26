@@ -47,8 +47,48 @@ class ObserveResponseTests(unittest.TestCase):
                          "anthropic-ratelimit-tokens-reset": "2023-11-14T23:00:00Z"}, 60.0)
         # Nothing says which limit was hit: wait for the latest.
         self.check(429, {"x-ratelimit-reset-requests": "1s", "x-ratelimit-reset-tokens": "9s"}, 9.0)
-        # Quota left over: that reset is not why we were refused.
-        self.check(429, {"x-ratelimit-remaining": "12", "x-ratelimit-reset": str(int(NOW) + 3000)}, None)
+        # Every count shows quota left: the request needed more than that, so the reset still counts.
+        self.check(429, {"x-ratelimit-remaining": "12", "x-ratelimit-reset": str(int(NOW) + 3000)}, 3000.0)
+        self.check(429, {"x-ratelimit-remaining-requests": "59", "x-ratelimit-reset-requests": "1s",
+                         "x-ratelimit-remaining-tokens": "900", "x-ratelimit-reset-tokens": "6m0s"}, 360.0)
+
+    def test_a_limit_header_is_known_by_its_shape(self):
+        for left, reset in (("x-ratelimit-remaining-minute", "x-ratelimit-reset-minute"),
+                            ("x-ratelimit-remaining-hour", "x-ratelimit-reset-hour"),
+                            ("ratelimit-remaining", "ratelimit-reset"), ("x-rate-limit-remaining", "x-rate-limit-reset"),
+                            ("acme-ratelimit-images-remaining", "acme-ratelimit-images-reset")):
+            self.check(403, {left: "0"}, None, 429)
+            self.check(403, {left: "0", reset: "60"}, 60.0, 429)
+            self.check(403, {reset: "60"}, 60.0, 429)  # no count: nothing says there is quota left
+            self.check(429, {left: "0", reset: "60", "x-ratelimit-remaining-day": "9", "x-ratelimit-reset-day": "7h"}, 60.0)
+        for name in ("x-remaining", "x-ratelimited-by", "x-reset"):
+            with self.subTest(name=name), FakeDaemon() as d:
+                self.assertIsNone(observe_response(Client(d.url, holder="a"), "api", 403, {name: "0"}))
+
+    def test_retry_after_in_milliseconds(self):
+        self.check(403, {"retry-after-ms": "60000"}, 60.0, 429)
+        self.check(429, {"retry-after-ms": "1500", "retry-after": "1"}, 1.5)
+        self.check(429, {"retry-after-ms": "soon", "x-ratelimit-reset": "45"}, 45.0, unread=("retry-after-ms",))
+
+    def test_a_403_that_speaks_of_a_limit_without_a_count_is_reported(self):
+        for name in ("RateLimit", "Rate-Limit", "X-RateLimit", "x-ratelimit-remainingtokens", "x-ratelimit-used", "ratelimit-policy"):
+            self.check(403, {name: '"default";r=0;t=60'}, None, 429)
+        for name in ("x-ratelimit-retry-after", "x-ms-retry-after"):
+            self.check(403, {name: "60"}, 60.0, 429)
+            self.check(403, {name + "-ms": "60000"}, 60.0, 429)
+
+    def test_each_limit_is_judged_by_its_own_count(self):
+        spare = {"x-ratelimit-remaining-requests": "59", "x-ratelimit-reset-requests": "1s"}
+        self.check(403, dict(spare, **{"x-ratelimit-reset-tokens": "6m0s"}), 360.0, 429)
+        # The limit we hit gives no readable reset: the reset of another limit is not our wait.
+        self.check(429, dict(spare, **{"x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "bogus"}), None,
+                   unread=("x-ratelimit-reset-tokens",))
+        self.check(429, dict(spare, **{"x-ratelimit-remaining-tokens": "0"}), None)
+
+    def test_other_spellings(self):
+        self.check(429, {"Retry-After": "5, 3600", "x-ratelimit-reset": "1"}, 3600.0)
+        self.check(403, {"x-ratelimit-remaining": "9, 0"}, None, 429)
+        self.check(403, {"X_RateLimit_Remaining": "0"}, None, 429)
 
     def test_retry_after_http_date(self):
         self.check(429, {"Retry-After": "Tue, 14 Nov 2023 22:15:20 GMT"}, 120.0)
@@ -56,7 +96,7 @@ class ObserveResponseTests(unittest.TestCase):
     def test_retry_after_without_a_wait_falls_through_to_reset(self):
         for past in ("0", "Tue, 14 Nov 2023 22:00:00 GMT"):
             self.check(429, {"retry-after": past, "x-ratelimit-reset": "45"}, 45.0)
-        for bad in ("soon", "", "-5", "inf", "nan", "1e3", "1_000", "5, 3600", IN_60S,
+        for bad in ("soon", "", "-5", "inf", "nan", "1e3", "1_000", "5, x", "5,", IN_60S,
                     "Tue, 14 Nov 2023 22:15:20 +0000 garbage", "Tue, 99 Nov 2023 22:15:20 GMT"):
             self.check(429, {"retry-after": bad, "x-ratelimit-reset": "45"}, 45.0, unread=("retry-after",))
             self.check(429, {"retry-after": bad}, None, unread=("retry-after",))
