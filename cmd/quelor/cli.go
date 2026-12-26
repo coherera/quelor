@@ -30,6 +30,7 @@ const usageText = `usage: quelor <command> [flags]
 
 commands:
   admit --resource <github_api|github_search|github_graphql|github_code_search> --need <n> [--optional] [--json] [--api-url <url>]
+  admit --resource host_load --need <n> [--optional] [--json] [--config <file.yaml>]
   lease <acquire|renew|settle> --url <quelord> --holder <id> ...   (quelor lease --help)
   renew --resource <name> --remaining <0-1> [--threshold <0-1>] [--reset <time>] [--json]
   classify [--exit-code <n>] [--http-status <n>] [--timed-out] [--log-file <path>|-] [--rules <path>] [--json]
@@ -71,14 +72,18 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 }
 
+// loadavgPath is where host_load is read. Tests replace it.
+var loadavgPath = admit.DefaultLoadavgPath
+
 func runAdmit(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("quelor admit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	resource := fs.String("resource", "", "GitHub rate-limit resource (github_api, github_search, github_graphql, github_code_search)")
+	resource := fs.String("resource", "", "GitHub rate-limit resource (github_api, github_search, github_graphql, github_code_search) or host_load")
 	need := fs.Int64("need", 0, "quantity required; must be > 0")
 	optional := fs.Bool("optional", false, "defer instead of degrade when remaining is short")
 	asJSON := fs.Bool("json", false, "print the result as JSON")
 	apiURL := fs.String("api-url", "", "GitHub API base URL (default $GITHUB_API_URL or https://api.github.com)")
+	configPath := fs.String("config", "", "YAML file with host_load limits")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -92,15 +97,38 @@ func runAdmit(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		fmt.Fprint(stderr, usageText)
 		return exitUsage
 	}
-	base := strings.TrimSpace(*apiURL)
-	if base == "" {
-		base = strings.TrimSpace(getenv("GITHUB_API_URL"))
+	name := strings.TrimSpace(*resource)
+	var reading admit.Reading
+	var err error
+	if name == admit.ResourceHostLoad {
+		var host admit.HostLoad
+		if *configPath != "" {
+			raw, rerr := os.ReadFile(*configPath)
+			if rerr == nil {
+				host, rerr = admit.ParseHostLoadConfig(raw)
+			}
+			if rerr != nil {
+				fmt.Fprintf(stderr, "admit: --config: %v\n", rerr)
+				return exitUsage
+			}
+		}
+		host.Path = loadavgPath
+		reading, err = host.Read()
+	} else {
+		if *configPath != "" {
+			fmt.Fprintln(stderr, "admit: --config only applies to --resource host_load")
+			return exitUsage
+		}
+		base := strings.TrimSpace(*apiURL)
+		if base == "" {
+			base = strings.TrimSpace(getenv("GITHUB_API_URL"))
+		}
+		client := &admit.Client{
+			BaseURL: base,
+			Token:   strings.TrimSpace(getenv("GITHUB_TOKEN")),
+		}
+		reading, err = client.Read(context.Background(), name)
 	}
-	client := &admit.Client{
-		BaseURL: base,
-		Token:   strings.TrimSpace(getenv("GITHUB_TOKEN")),
-	}
-	reading, err := client.Read(context.Background(), strings.TrimSpace(*resource))
 	result := admit.Decide(reading, err, *need, *optional)
 	if werr := result.WriteGitHubOutput(getenv("GITHUB_OUTPUT")); werr != nil {
 		fmt.Fprintf(stderr, "admit: write GITHUB_OUTPUT: %v\n", werr)
