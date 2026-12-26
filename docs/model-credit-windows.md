@@ -103,6 +103,25 @@ curl --fail-with-body --silent --show-error \
 Settlement is idempotent. A repeated settlement returns the stored result
 with `duplicate: true` and does not release capacity a second time.
 
+## Checkpoint a running session
+
+`quelor renew` tells a long agent session when to save its work. It needs no
+daemon and reads no provider quota: pass it the share of the window that is left.
+
+```sh
+quelor renew --resource model_credits --threshold 0.15 \
+  --remaining 0.12 --reset 2026-12-25T15:00:00Z
+```
+
+| Exit | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | `admit` | Continue. The share left is at or above the threshold (default 0.15). |
+| 45 | `defer` | Checkpoint now and resume after `reset`. |
+| 43 | `degraded` | The reading is missing, malformed, or from a window that has already reset. This is also the result when the share is sufficient but there is no `--reset`: the reading can be outdated. |
+
+Add `--json` for machine output. This checks a reading you supply; to renew a
+lease held in `quelord`, use `quelor lease renew`.
+
 ## Verified daemon output
 
 The CI smoke test started the configured `quelord` process and sent the
