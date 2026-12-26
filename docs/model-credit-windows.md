@@ -29,7 +29,9 @@ resource; it is not a calendar-month billing boundary.
 ## Acquire, renew, and settle
 
 The examples reserve 1,000 cents from each resource for one unit of work.
-The default local configuration has no authentication token configured. If
+The default local configuration has no authentication token configured, so
+`quelord` prints a warning at startup; without a token it refuses to listen on a
+non-loopback address unless you pass `-insecure-no-auth`. If
 you configure a shared or holder token, send it as a bearer token on every
 lease request.
 

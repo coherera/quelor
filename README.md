@@ -157,7 +157,7 @@ go install github.com/coherera/quelor/cmd/quelord@latest
 quelord -config examples/quelord.yaml
 ```
 
-[examples/quelord.yaml](examples/quelord.yaml) is a minimal valid config (two resources, listening on 127.0.0.1:8080); `curl 127.0.0.1:8080/healthz` confirms it is up.
+[examples/quelord.yaml](examples/quelord.yaml) is a minimal valid config (two resources, listening on 127.0.0.1:8080); `curl 127.0.0.1:8080/healthz` confirms it is up. Without a token, `quelord` prints a warning, and it refuses to start on a non-loopback address: set `shared_token_env` or `holder_tokens`, or pass `-insecure-no-auth`.
 
 Endpoints: `POST /v1/lease/acquire`, `/v1/lease/renew`, `/v1/lease/settle`, `/v1/observe` (same token as the lease calls), `GET /healthz`, `GET /metrics`. Resource classes are declared as YAML manifests ([docs/resource-classes.md](docs/resource-classes.md)).
 
