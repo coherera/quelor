@@ -180,6 +180,7 @@ func TestClassifyDefault(t *testing.T) {
 		{"undefined", oc(1, 0, "undefined: foo", false), Result{Failed: true, Class: defect, RuleID: gdef}},
 		{"cannot find symbol", oc(1, 0, "cannot find symbol", false), Result{Failed: true, Class: defect, RuleID: gdef}},
 
+		{"negative http status", oc(0, -1, "", false), Result{Failed: true, Class: unk}},
 		{"unknown nonzero", oc(1, 0, "", false), Result{Failed: true, Class: unk}},
 		{"unknown exit 2", oc(2, 0, "all good honestly", false), Result{Failed: true, Class: unk}},
 		{"http 400", oc(0, 400, "", false), Result{Failed: true, Class: unk}},

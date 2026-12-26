@@ -216,6 +216,11 @@ func (s *srv) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return false
 	}
+	// Decode stops after the first value, so check that nothing follows it.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return false
+	}
 	return true
 }
 
