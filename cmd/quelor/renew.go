@@ -29,7 +29,8 @@ type renewResult struct {
 }
 
 // decideRenew compares the share of a window that is left with the threshold.
-// A reading that is missing, malformed or older than the reset is unknown.
+// A reading that is missing, malformed or older than the reset is unknown. So is
+// a sufficient share with no reset, because its age cannot be checked.
 func decideRenew(resource, remaining, reset string, threshold float64, now time.Time) renewResult {
 	res := renewResult{Resource: resource, Threshold: threshold}
 	unknown := func(why string) renewResult {
@@ -63,6 +64,9 @@ func decideRenew(resource, remaining, reset string, threshold float64, now time.
 		res.Reason = "remaining is below the threshold: checkpoint now and resume after the reset"
 		return res
 	}
+	if res.Reset == nil {
+		return unknown("no reset time given, so the reading can be outdated")
+	}
 	res.Verdict = "admit"
 	res.Exit = exitOK
 	res.Reason = "remaining covers the threshold"
@@ -88,7 +92,7 @@ func runRenew(args []string, stdout, stderr io.Writer) int {
 	resource := fs.String("resource", "", "name of the model-credit window, such as model_credits")
 	threshold := fs.Float64("threshold", defaultRenewThreshold, "smallest remaining share that lets the session continue, above 0 and at most 1")
 	remaining := fs.String("remaining", "", "share of the window that is left, from 0 to 1; unknown when empty")
-	reset := fs.String("reset", "", "when the window resets, as an RFC 3339 time")
+	reset := fs.String("reset", "", "when the window resets, as an RFC 3339 time; needed to continue")
 	asJSON := fs.Bool("json", false, "print the result as JSON")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage

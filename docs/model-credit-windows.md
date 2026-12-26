@@ -115,7 +115,7 @@ quelor renew --resource model_credits --threshold 0.15 \
 | --- | --- | --- |
 | 0 | `admit` | Continue. The share left is at or above the threshold (default 0.15). |
 | 45 | `defer` | Checkpoint now and resume after `reset`. |
-| 43 | `degraded` | The reading is missing, malformed, or from a window that has already reset. |
+| 43 | `degraded` | The reading is missing, malformed, or from a window that has already reset. This is also the result when the share is sufficient but there is no `--reset`: the reading can be outdated. |
 
 Add `--json` for machine output. This checks a reading you supply; to renew a
 lease held in `quelord`, use `quelor lease renew`.

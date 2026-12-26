@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -19,6 +22,7 @@ func TestDecideRenew(t *testing.T) {
 		{"at the threshold", "0.15", later, 0, "admit model_credits remaining=0.15 threshold=0.15 reset=" + at},
 		{"below", "0.14", later, 45, "defer model_credits remaining=0.14 threshold=0.15 reset=" + at},
 		{"nothing left, no reset", "0", "", 45, "defer model_credits remaining=0 threshold=0.15 reset="},
+		{"plenty, no reset", "0.4", "", 43, "degraded model_credits remaining=0.4 threshold=0.15 reset="},
 		{"no reading", "", later, 43, "degraded model_credits remaining= threshold=0.15 reset=" + at},
 		{"percent", "40", later, 43, "degraded model_credits remaining= threshold=0.15 reset=" + at},
 		{"negative", "-0.1", later, 43, "degraded model_credits remaining= threshold=0.15 reset=" + at},
@@ -42,6 +46,14 @@ func TestRenewCommand(t *testing.T) {
 	if code, _, stderr := execCLI(t, args, "", nil); code != 0 {
 		t.Fatalf("default threshold: exit %d stderr %q", code, stderr)
 	}
+	for name, unknown := range map[string][]string{
+		"no reading": {"renew", "--resource", "model_credits", "--reset", reset.Format(time.RFC3339)},
+		"no reset":   {"renew", "--resource", "model_credits", "--remaining", "0.9"},
+	} {
+		if code, stdout, stderr := execCLI(t, unknown, "", nil); code != 43 || !strings.HasPrefix(stdout, "degraded ") {
+			t.Fatalf("%s: exit %d stdout %q stderr %q", name, code, stdout, stderr)
+		}
+	}
 	code, stdout, stderr := execCLI(t, append(args, "--threshold", "0.25"), "", nil)
 	if code != 45 {
 		t.Fatalf("exit %d stderr %q", code, stderr)
@@ -52,5 +64,18 @@ func TestRenewCommand(t *testing.T) {
 	}
 	if got.Verdict != "defer" || got.Exit != 45 || got.Remaining == nil || *got.Remaining != 0.2 || got.Reset == nil || !got.Reset.Equal(reset) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestRenewWriteError(t *testing.T) {
+	args := []string{"--resource", "model_credits", "--remaining", "0"}
+	for _, extra := range [][]string{nil, {"--json"}} {
+		if code := runRenew(append(args, extra...), failingWriter{}, io.Discard); code != exitIO {
+			t.Fatalf("%v: exit %d, want %d", extra, code, exitIO)
+		}
 	}
 }
