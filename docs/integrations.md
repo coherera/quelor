@@ -36,7 +36,8 @@ never treated as admit.
 | Python agent code | [`clients/python`](../clients/python) | on `main`, not yet in a release |
 | TypeScript agent code | [`clients/typescript`](../clients/typescript) | on `main`, not yet in a release |
 | LiteLLM | #107 | **open** |
-| LangGraph, OpenAI Agents SDK, Claude Agent SDK | examples #108, #109, #110 | **open** |
+| Claude Agent SDK | [example](../examples/agents/claude-agent-sdk) | on `main`, not yet in a release |
+| LangGraph, OpenAI Agents SDK | examples #108, #109 | **open** |
 | Provider 429 feedback | `observe()`; header helper #111 | **open** |
 | Model-provider quota as a live reading | #93 | **open** |
 | Machine load as a resource | #94 | **open** |

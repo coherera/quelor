@@ -32,6 +32,8 @@ jobs:
         run: |
           npm ci
           QUELORD_BIN="$RUNNER_TEMP/quelord" npm test
+      - name: Test the Claude Agent SDK example
+        run: python3 -m unittest discover -s examples/agents/claude-agent-sdk
       - name: Check offline MCP admission demo
         run: |
           go build -o "$RUNNER_TEMP/quelor" ./cmd/quelor
