@@ -83,11 +83,17 @@ steps:
 ```groovy
 stage('Heavy tests') {
   steps {
-    sh './examples/ci/quelor-run.sh --unit "$JOB_NAME/$BUILD_NUMBER" --demand runner_slots=1 --wait 10m -- make heavy-test'
+    sh './examples/ci/quelor-run.sh --unit "$JOB_NAME/$BUILD_NUMBER/heavy-tests" --demand runner_slots=1 --wait 10m -- make heavy-test'
   }
 }
 ```
 
 Use `--priority maintenance` for bot-driven builds so a person's build gets the next free
-slot first, and a stable `--unit` per job so a retried step replays its lease instead of
-taking a second one.
+slot first.
+
+`--unit` must be different for every job that can run at the same time. A second acquire
+with the same holder and unit is read as a repeat of the first: it gets the same lease and
+takes no new slot, so two jobs would run on one. This helps a retried step, and hurts
+matrix jobs, parallel stages and re-runs. Use the CI system's own id for one job run, such
+as `$CI_JOB_ID` in GitLab or `$BUILDKITE_JOB_ID` in Buildkite. If it has none, add the
+matrix or stage name to the unit.
