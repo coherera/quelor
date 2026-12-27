@@ -3,6 +3,7 @@
 package ci_test
 
 import (
+	"context"
 	"io"
 	"os"
 	"os/exec"
@@ -282,9 +283,14 @@ func TestDemoDaemonRefusesWithoutToken(t *testing.T) {
 		{"empty", []string{"QUELOR_TOKEN="}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command(bin, "-config", cfgPath)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bin, "-config", cfgPath)
 			cmd.Env = append(append([]string(nil), baseEnv...), tc.extra...)
 			out, err := cmd.CombinedOutput()
+			if ctx.Err() != nil {
+				t.Fatalf("quelord (%s QUELOR_TOKEN) timed out instead of refusing to serve:\n%s", tc.name, out)
+			}
 			if got := exitCode(t, err); got != 1 {
 				t.Fatalf("quelord (%s QUELOR_TOKEN) exited %d, want 1:\n%s", tc.name, got, out)
 			}
