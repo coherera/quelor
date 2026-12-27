@@ -18,7 +18,7 @@ import (
 // quelor.SettleResult.RuleID but belong to no ruleset. They are stable across
 // rulesets and versions in the 0.x line.
 const (
-	// RuleSuccess marks a clean outcome (exit 0, HTTP below 400, not timed out).
+	// RuleSuccess marks a clean outcome (exit 0, HTTP 0 to 399, not timed out).
 	RuleSuccess = "success"
 	// RuleSuperseded marks a run replaced by a newer generation. It is set by
 	// the engine, never by Classify.
@@ -71,7 +71,8 @@ type Result struct {
 }
 
 // Classify applies rs to o. Exit 0 with HTTP status below 400 (0 counts) and
-// TimedOut false is success before any rule runs. Otherwise the first matching
+// TimedOut false is success before any rule runs. A negative HTTP status is
+// invalid and is never a success. Otherwise the first matching
 // rule wins. With no match, Class is the ruleset default and RuleID is empty.
 // A log that matches DefectRegex skips the log text of every rule whose class is
 // not real-defect, because test output often quotes transient-looking errors.
@@ -84,7 +85,7 @@ type Result struct {
 // gha-budget-wall rule matches only a non-zero exit, a 4xx/5xx status or a
 // timeout; an exit-0 refusal is unreachable.
 func (rs *Ruleset) Classify(o quelor.ExecutionOutcome) Result {
-	if o.ExitCode == 0 && o.HTTPStatus < 400 && !o.TimedOut {
+	if o.ExitCode == 0 && o.HTTPStatus >= 0 && o.HTTPStatus < 400 && !o.TimedOut {
 		return Result{RuleID: RuleSuccess}
 	}
 	defect := rs.defectRE != nil && rs.defectRE.MatchString(o.Log)

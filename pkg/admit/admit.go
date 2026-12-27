@@ -244,19 +244,38 @@ func parseRetryAfter(v string) time.Duration {
 	return 0
 }
 
+// secondsUntil rounds up, so a reset that is still ahead is never reported as 0.
 func secondsUntil(reset time.Time) int64 {
 	d := reset.Sub(now())
 	if d <= 0 {
 		return 0
 	}
-	return int64(d / time.Second)
+	secs := int64(d / time.Second)
+	if d%time.Second > 0 {
+		secs++
+	}
+	return secs
+}
+
+// invalidInput says why need or r cannot be real, or returns "" when they can.
+func invalidInput(r Reading, need int64) string {
+	switch {
+	case need <= 0:
+		return fmt.Sprintf("need %d is not positive", need)
+	case r.Remaining < 0:
+		return fmt.Sprintf("remaining %d is negative", r.Remaining)
+	case r.Remaining > r.Limit:
+		return fmt.Sprintf("remaining %d is above the limit %d", r.Remaining, r.Limit)
+	}
+	return ""
 }
 
 // Decide turns a rate-limit reading into an admission result.
 // A non-nil err, including ErrMissingToken, is an unknown reading: Remaining
-// on r is ignored and is never treated as available capacity. A secondary rate
-// limit is the one read failure an optional demand defers on, because it says
-// GitHub is reachable and refusing for now.
+// on r is ignored and is never treated as available capacity. The same goes for
+// a need or a reading that cannot be real, such as a negative Remaining. A
+// secondary rate limit is the one read failure an optional demand defers on,
+// because it says GitHub is reachable and refusing for now.
 func Decide(r Reading, err error, need int64, optional bool) Result {
 	res := Result{Resource: r.Resource, Need: need}
 	if err != nil {
@@ -279,6 +298,12 @@ func Decide(r Reading, err error, need int64, optional bool) Result {
 			}
 			res.Reason = fmt.Sprintf("%s read failed: %s; reading is unknown and is not treated as available", what, err.Error())
 		}
+		return res
+	}
+	if why := invalidInput(r, need); why != "" {
+		res.Verdict = verdictDegraded
+		res.Exit = exitDegraded
+		res.Reason = fmt.Sprintf("invalid input: %s; reading is unknown and is not treated as available", why)
 		return res
 	}
 	res.Remaining = r.Remaining
