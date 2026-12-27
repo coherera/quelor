@@ -208,6 +208,68 @@ func TestDemoDaemonTokenWiring(t *testing.T) {
 	if fjRunStepEnv["QUELOR_TOKEN"] != wantSecret || fjSvcEnv["QUELOR_TOKEN"] != wantSecret {
 		t.Fatalf("forgejo QUELOR_TOKEN step=%v service=%v, want %q", fjRunStepEnv["QUELOR_TOKEN"], fjSvcEnv["QUELOR_TOKEN"], wantSecret)
 	}
+
+	glFile, err := os.Open("../gitlab/template.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer glFile.Close()
+	glDec := yaml.NewDecoder(glFile)
+	foundGitLabJob := false
+	for {
+		var doc map[string]any
+		if err := glDec.Decode(&doc); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if job, ok := doc[".quelor"].(map[string]any); ok {
+			foundGitLabJob = true
+			vars := job["variables"].(map[string]any)
+			if _, hardcoded := vars["QUELOR_TOKEN"]; hardcoded {
+				t.Fatalf("gitlab template must not hardcode QUELOR_TOKEN in YAML variables")
+			}
+			for _, line := range job["script"].([]any) {
+				if strings.Contains(line.(string), "--token") {
+					t.Fatalf("gitlab script must pass QUELOR_TOKEN via env, not --token flag")
+				}
+			}
+		}
+	}
+	if !foundGitLabJob {
+		t.Fatal("gitlab template missing .quelor job")
+	}
+	glReadme, err := os.ReadFile("../gitlab/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(glReadme), "QUELOR_TOKEN") || !strings.Contains(string(glReadme), "CI/CD") {
+		t.Fatalf("gitlab README must document supplying QUELOR_TOKEN via CI/CD Variables")
+	}
+}
+
+func TestDemoDaemonRefusesWithoutToken(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "quelord")
+	build := exec.Command("go", "build", "-o", bin, "../../cmd/quelord")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build quelord: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin, "-config", "quelord.yaml")
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "QUELOR_TOKEN=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if got := exitCode(t, err); got != 1 {
+		t.Fatalf("quelord without QUELOR_TOKEN exited %d, want 1:\n%s", got, out)
+	}
+	if !strings.Contains(string(out), "refusing to serve 0.0.0.0:8080 without authentication") {
+		t.Fatalf("unexpected output without QUELOR_TOKEN:\n%s", out)
+	}
 }
 
 func TestPipelineSignals(t *testing.T) {
@@ -587,48 +649,74 @@ func TestPipelineInstallSteps(t *testing.T) {
 	for _, platform := range []string{"gitlab", "woodpecker", "forgejo"} {
 		t.Run(platform, func(t *testing.T) {
 			installCmd := pipelineInstallCommand(t, platform)
-			dir := t.TempDir()
-			fakeBin := filepath.Join(dir, "bin")
-			if err := os.MkdirAll(fakeBin, 0755); err != nil {
-				t.Fatal(err)
-			}
-			logFile := filepath.Join(dir, "install.log")
-			write(t, filepath.Join(fakeBin, "go"), `#!/usr/bin/env bash
+			for _, tc := range []struct {
+				name       string
+				goExit     int
+				curlExit   int
+				wantExit   int
+				wantCurl   bool
+				wantMarker bool
+			}{
+				{"success", 0, 0, 0, true, true},
+				{"go-install-fails", 1, 0, 1, false, false},
+				{"curl-fails", 0, 22, 22, true, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					dir := t.TempDir()
+					fakeBin := filepath.Join(dir, "bin")
+					if err := os.MkdirAll(fakeBin, 0755); err != nil {
+						t.Fatal(err)
+					}
+					logFile := filepath.Join(dir, "install.log")
+					write(t, filepath.Join(fakeBin, "go"), `#!/usr/bin/env bash
 printf 'go GOBIN=%s ARGS=%s\n' "$GOBIN" "$*" >>"$INSTALL_LOG"
-exit 0
+exit "$GO_EXIT"
 `)
-			write(t, filepath.Join(fakeBin, "curl"), `#!/usr/bin/env bash
+					write(t, filepath.Join(fakeBin, "curl"), `#!/usr/bin/env bash
 printf 'curl ARGS=%s\n' "$*" >>"$INSTALL_LOG"
-exit 0
+exit "$CURL_EXIT"
 `)
-			cmd := exec.Command(bash, "-c", installCmd)
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(),
-				"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"CI_PROJECT_DIR="+dir,
-				"INSTALL_LOG="+logFile,
-			)
-			if out, runErr := cmd.CombinedOutput(); runErr != nil {
-				t.Fatalf("install step failed: %v: %s", runErr, out)
-			}
-			raw, err := os.ReadFile(logFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			logText := string(raw)
-			wantGo := "github.com/coherera/quelor/cmd/quelor@" + pinnedSHA
-			if !strings.Contains(logText, wantGo) {
-				t.Fatalf("go install missing %q:\n%s", wantGo, logText)
-			}
-			wantCurl := "https://raw.githubusercontent.com/coherera/quelor/" + pinnedSHA + "/examples/ci/quelor-run.sh"
-			if !strings.Contains(logText, wantCurl) || !strings.Contains(logText, "--output") {
-				t.Fatalf("curl download missing pinned wrapper or --output:\n%s", logText)
-			}
-			if platform == "gitlab" {
-				wantBin := filepath.Join(dir, ".quelor", "bin")
-				if !strings.Contains(logText, "GOBIN="+wantBin) {
-					t.Fatalf("gitlab GOBIN mismatch, want %q:\n%s", wantBin, logText)
-				}
+					cmd := exec.Command(bash, "-c", installCmd+"\necho install-step-completed")
+					cmd.Dir = dir
+					cmd.Env = append(os.Environ(),
+						"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+						"CI_PROJECT_DIR="+dir,
+						"INSTALL_LOG="+logFile,
+						"GO_EXIT="+strconv.Itoa(tc.goExit),
+						"CURL_EXIT="+strconv.Itoa(tc.curlExit),
+					)
+					out, runErr := cmd.CombinedOutput()
+					if got := exitCode(t, runErr); got != tc.wantExit {
+						t.Fatalf("exit %d, want %d: %s", got, tc.wantExit, out)
+					}
+					if strings.Contains(string(out), "install-step-completed") != tc.wantMarker {
+						t.Fatalf("subsequent step execution mismatch (want=%v): %s", tc.wantMarker, out)
+					}
+					raw, err := os.ReadFile(logFile)
+					if err != nil {
+						t.Fatal(err)
+					}
+					logText := string(raw)
+					wantGo := "github.com/coherera/quelor/cmd/quelor@" + pinnedSHA
+					if !strings.Contains(logText, wantGo) {
+						t.Fatalf("go install missing %q:\n%s", wantGo, logText)
+					}
+					if strings.Contains(logText, "curl ARGS=") != tc.wantCurl {
+						t.Fatalf("curl invocation mismatch (want=%v):\n%s", tc.wantCurl, logText)
+					}
+					if tc.wantCurl {
+						wantCurl := "https://raw.githubusercontent.com/coherera/quelor/" + pinnedSHA + "/examples/ci/quelor-run.sh"
+						if !strings.Contains(logText, wantCurl) || !strings.Contains(logText, "--output") {
+							t.Fatalf("curl download missing pinned wrapper or --output:\n%s", logText)
+						}
+					}
+					if platform == "gitlab" {
+						wantBin := filepath.Join(dir, ".quelor", "bin")
+						if !strings.Contains(logText, "GOBIN="+wantBin) {
+							t.Fatalf("gitlab GOBIN mismatch, want %q:\n%s", wantBin, logText)
+						}
+					}
+				})
 			}
 		})
 	}
