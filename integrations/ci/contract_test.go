@@ -267,21 +267,31 @@ func TestDemoDaemonRefusesWithoutToken(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build quelord: %v\n%s", err, out)
 	}
-	cmd := exec.Command(bin, "-config", cfgPath)
-	var env []string
+	var baseEnv []string
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "QUELOR_TOKEN=") {
 			continue
 		}
-		env = append(env, kv)
+		baseEnv = append(baseEnv, kv)
 	}
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	if got := exitCode(t, err); got != 1 {
-		t.Fatalf("quelord without QUELOR_TOKEN exited %d, want 1:\n%s", got, out)
-	}
-	if !strings.Contains(string(out), "refusing to serve 0.0.0.0:0 without authentication") {
-		t.Fatalf("unexpected output without QUELOR_TOKEN:\n%s", out)
+	for _, tc := range []struct {
+		name  string
+		extra []string
+	}{
+		{"unset", nil},
+		{"empty", []string{"QUELOR_TOKEN="}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(bin, "-config", cfgPath)
+			cmd.Env = append(append([]string(nil), baseEnv...), tc.extra...)
+			out, err := cmd.CombinedOutput()
+			if got := exitCode(t, err); got != 1 {
+				t.Fatalf("quelord (%s QUELOR_TOKEN) exited %d, want 1:\n%s", tc.name, got, out)
+			}
+			if !strings.Contains(string(out), "refusing to serve 0.0.0.0:0 without authentication") {
+				t.Fatalf("unexpected output (%s QUELOR_TOKEN):\n%s", tc.name, out)
+			}
+		})
 	}
 }
 
