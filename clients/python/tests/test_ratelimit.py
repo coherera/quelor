@@ -52,6 +52,21 @@ class ObserveResponseTests(unittest.TestCase):
         self.check(429, {"x-ratelimit-remaining-requests": "59", "x-ratelimit-reset-requests": "1s",
                          "x-ratelimit-remaining-tokens": "900", "x-ratelimit-reset-tokens": "6m0s"}, 360.0)
 
+    def test_an_exhausted_github_limit_outlasts_a_short_retry_after(self):
+        # GitHub: do not retry before retry-after, and with x-ratelimit-remaining 0 not before x-ratelimit-reset either.
+        reset = str(int(NOW) + 3600)
+        self.check(429, {"retry-after": "1", "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset}, 3600.0)
+        self.check(403, {"retry-after": "1", "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset}, 3600.0, 429)
+        self.check(429, {"retry-after": "60", "x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(NOW) + 5)}, 60.0)
+        # Quota left, or an unreadable count: retry-after stands alone.
+        self.check(429, {"retry-after": "60", "x-ratelimit-remaining": "4000", "x-ratelimit-reset": reset}, 60.0)
+        self.check(429, {"retry-after": "60", "x-ratelimit-remaining": "x", "x-ratelimit-reset": reset}, 60.0,
+                   unread=("x-ratelimit-remaining",))
+        # OpenAI and Anthropic: retry-after is the time to wait, also when a limit is at 0.
+        self.check(429, {"retry-after": "2", "x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "6m0s"}, 2.0)
+        self.check(429, {"retry-after": "2", "anthropic-ratelimit-tokens-remaining": "0",
+                         "anthropic-ratelimit-tokens-reset": IN_60S}, 2.0)
+
     def test_a_limit_header_is_known_by_its_shape(self):
         for left, reset in (("x-ratelimit-remaining-minute", "x-ratelimit-reset-minute"),
                             ("x-ratelimit-remaining-hour", "x-ratelimit-reset-hour"),

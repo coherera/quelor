@@ -83,7 +83,8 @@ Limit headers are known by their shape, not from a list: `x-ratelimit-remaining-
 `anthropic-ratelimit-tokens-reset` and `ratelimit-reset` all work.
 
 The wait comes from `retry-after` or `retry-after-ms`, else from the latest reset of a
-limit that has nothing left. If every count shows quota left, the request needed more
+limit that has nothing left. If GitHub's `x-ratelimit-remaining` is 0, the wait also
+lasts at least until `x-ratelimit-reset`, as GitHub asks. If every count shows quota left, the request needed more
 than that, and the latest reset is used. If a
 header is repeated with different values, the longest wait is used. A wait over 24
 hours is sent as 24 hours, the most the daemon accepts.

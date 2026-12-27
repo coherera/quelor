@@ -89,7 +89,9 @@ def observe_response(client: Client, resource: str, status: int,
     holder. Raises ``Degraded`` if the report fails.
 
     A limit is always reported. ``retry-after`` is the provider's own answer, so
-    a reset is used only when it gives no wait. The resets of exhausted limits
+    a reset is used only when it gives no wait. GitHub is the exception: with
+    ``x-ratelimit-remaining`` at 0 it asks for no retry before
+    ``x-ratelimit-reset``, so the longer of the two is sent. The resets of exhausted limits
     count first; if every count shows quota left, the request needed more than
     was left, and the latest reset is sent. Where copies of a header conflict,
     the longest wait that can be read is sent. An unreadable copy is named in
@@ -130,6 +132,8 @@ def observe_response(client: Client, resource: str, status: int,
         return None
 
     waits = [w for n in direct for w in read(n, _retry_after_ms if n.endswith("-ms") else _retry_after) if w]
+    if True in read("x-ratelimit-remaining", _spent):  # GitHub's name; other providers say to follow retry-after
+        waits += [w for w in read("x-ratelimit-reset", _reset) if w]
     if not waits:
         # If every count shows quota left, the request needed more than that: any limit may be the one.
         names = [n for n in hit if hit[n]] or list(hit)
