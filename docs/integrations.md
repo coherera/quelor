@@ -24,23 +24,23 @@ never treated as admit.
 | Where the work runs | How | Status |
 |---|---|---|
 | GitHub Actions, rate limits | [`coherera/quelor@v0`](../action.yml) (`admit`) | shipped |
-| GitHub Actions, shared slots and budgets | `quelor lease` in a step: [example](../examples/workflows/runner-slot-lease.yml) | on `main`, not yet in a release; Action inputs #100 |
+| GitHub Actions, shared slots and budgets | `quelor lease` in a step: [example](../examples/workflows/runner-slot-lease.yml) | shipped in v0.3.0; Action inputs #100 |
 | MCP tool calls (any agent client) | [`quelor mcp`](mcp.md) | shipped |
-| Any shell or CI system | [`quelor lease`](../README.md#run-the-daemon), [`examples/ci/quelor-run.sh`](../examples/ci/quelor-run.sh) | on `main`, not yet in a release |
+| Any shell or CI system | [`quelor lease`](../README.md#run-the-daemon), [`examples/ci/quelor-run.sh`](../examples/ci/quelor-run.sh) | shipped in v0.3.0 |
 | GitLab CI | [template and guide](../integrations/gitlab/README.md) (#101) | on `main`, not yet in a release |
 | Buildkite | recipe below; plugin #102 | recipe here, **open** |
 | CircleCI | orb #103 | **open** |
 | Jenkins | recipe below; shared library #104 | recipe here, **open** |
 | Woodpecker, Forgejo Actions | [Woodpecker](../integrations/woodpecker/README.md), [Forgejo](../integrations/forgejo/README.md) (#105) | on `main`, not yet in a release |
 | Kubernetes Jobs | init-container lease #112 | **open** |
-| Python agent code | [`clients/python`](../clients/python) | on `main`, not yet in a release |
+| Python agent code | [`clients/python`](../clients/python) | shipped in v0.3.0 |
 | TypeScript agent code | [`clients/typescript`](../clients/typescript) | on `main`, not yet in a release |
 | LiteLLM | #107 | **open** |
 | Claude Agent SDK | [example](../examples/agents/claude-agent-sdk) | on `main`, not yet in a release |
 | LangGraph, OpenAI Agents SDK | examples #108, #109 | **open** |
 | Provider 429 feedback | `observe()`; header helper #111 | **open** |
 | Model-provider quota as a live reading | #93 | **open** |
-| Machine load as a resource | #94 | **open** |
+| Machine load as a resource | `quelor admit --resource host_load` ([README](../README.md)) | on `main`, not yet in a release |
 
 Open items are labelled [`integration`](https://github.com/coherera/quelor/labels/integration).
 Comment on one to claim it. [Adding an adapter](adding-an-adapter.md) explains the shape every
