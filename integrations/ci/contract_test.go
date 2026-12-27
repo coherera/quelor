@@ -58,16 +58,21 @@ func TestPipelineAdmission(t *testing.T) {
 					cmdText := bindPipelineCommand(t, platform, command, bin, work)
 					cmd := exec.Command(bash, "-c", cmdText)
 					cmd.Dir = dir
-					cmd.Env = append(os.Environ(),
+					env := append(os.Environ(),
 						"TRACE="+filepath.Join(dir, "trace"),
 						"VERDICT="+tc.verdict,
 						"CODE="+strconv.Itoa(tc.code),
 						"SETTLE_CODE="+strconv.Itoa(tc.settleCode),
 						"CI_PROJECT_DIR="+dir, "CI_PROJECT_PATH=owner/project", "CI_PIPELINE_ID=101", "CI_JOB_ID=9",
 						"CI_REPO=owner/project", "CI_PIPELINE_NUMBER=105", "CI_STEP_NAME=heavy-tests",
-						"QUELOR_UNIT=owner/project/105/heavy-tests", "QUELOR_HOLDER="+platform,
-						"QUELOR_SKIP_EXIT=43", "QUELOR_COMMAND="+work, "QUELOR_DEMAND=runner_slots=$(touch pwned)",
+						"QUELOR_COMMAND="+work, "QUELOR_DEMAND=runner_slots=$(touch pwned)",
 						"QUELOR_WAIT=30s", "QUELOR_PRIORITY=maintenance")
+					if platform == "forgejo" {
+						env = append(env, forgejoJobEnv(t)...)
+					} else {
+						env = append(env, "QUELOR_HOLDER="+platform, "QUELOR_SKIP_EXIT=43")
+					}
+					cmd.Env = env
 					out, runErr := cmd.CombinedOutput()
 					got := exitCode(t, runErr)
 					if got != tc.want {
@@ -125,14 +130,18 @@ func TestParallelUnitsAreDistinct(t *testing.T) {
 				cmdText := bindPipelineCommand(t, platform, command, bin, work)
 				cmd := exec.Command(bash, "-e", "-c", cmdText)
 				cmd.Dir = dir
-				cmd.Env = append(os.Environ(),
+				env := append(os.Environ(),
 					"TRACE="+filepath.Join(dir, "trace"),
 					"VERDICT=admit lease_id=test-lease",
 					"CODE=0",
 					"SETTLE_CODE=0",
-					"CI_REPO=owner/project", "CI_PIPELINE_NUMBER=105", "CI_STEP_NAME=heavy-tests",
-					"QUELOR_UNIT=owner/project/105/heavy-tests", "QUELOR_HOLDER="+platform,
-					"QUELOR_SKIP_EXIT=43")
+					"CI_REPO=owner/project", "CI_PIPELINE_NUMBER=105", "CI_STEP_NAME=heavy-tests")
+				if platform == "forgejo" {
+					env = append(env, forgejoJobEnv(t)...)
+				} else {
+					env = append(env, "QUELOR_HOLDER="+platform, "QUELOR_SKIP_EXIT=43")
+				}
+				cmd.Env = env
 				if out, runErr := cmd.CombinedOutput(); runErr != nil {
 					t.Fatalf("run %d failed: %v: %s", i, runErr, out)
 				}
@@ -224,7 +233,7 @@ func TestPipelineSignals(t *testing.T) {
 					cmdText := bindPipelineCommand(t, platform, command, bin, work)
 					cmd := exec.Command(bash, "-c", cmdText)
 					cmd.Dir = dir
-					cmd.Env = append(os.Environ(),
+					env := append(os.Environ(),
 						"TRACE="+filepath.Join(dir, "trace"),
 						"READY="+ready,
 						"VERDICT=admit lease_id=test-lease",
@@ -232,9 +241,14 @@ func TestPipelineSignals(t *testing.T) {
 						"SETTLE_CODE=0",
 						"CI_PROJECT_DIR="+dir, "CI_PROJECT_PATH=owner/project", "CI_PIPELINE_ID=101", "CI_JOB_ID=9",
 						"CI_REPO=owner/project", "CI_PIPELINE_NUMBER=105", "CI_STEP_NAME=heavy-tests",
-						"QUELOR_UNIT=owner/project/105/heavy-tests", "QUELOR_HOLDER="+platform,
-						"QUELOR_SKIP_EXIT=43", "QUELOR_COMMAND="+work, "QUELOR_DEMAND=runner_slots=1",
+						"QUELOR_COMMAND="+work, "QUELOR_DEMAND=runner_slots=1",
 						"QUELOR_WAIT=30s", "QUELOR_PRIORITY=maintenance")
+					if platform == "forgejo" {
+						env = append(env, forgejoJobEnv(t)...)
+					} else {
+						env = append(env, "QUELOR_HOLDER="+platform, "QUELOR_SKIP_EXIT=43")
+					}
+					cmd.Env = env
 					if err := cmd.Start(); err != nil {
 						t.Fatal(err)
 					}
@@ -343,6 +357,33 @@ func traceUnit(t *testing.T, trace string) string {
 	}
 	t.Fatalf("trace missing --unit argument:\n%s", trace)
 	return ""
+}
+
+func forgejoJobEnv(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile("../forgejo/workflow.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf map[string]any
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	jobEnv := wf["jobs"].(map[string]any)["heavy-tests"].(map[string]any)["env"].(map[string]any)
+	replacer := strings.NewReplacer(
+		"${{ github.repository }}", "owner/project",
+		"${{ github.run_id }}", "105",
+		"${{ github.job }}", "heavy-tests",
+	)
+	out := make([]string, 0, len(jobEnv))
+	for k, v := range jobEnv {
+		s, ok := v.(string)
+		if !ok {
+			t.Fatalf("forgejo job env %s = %#v, want string", k, v)
+		}
+		out = append(out, k+"="+replacer.Replace(s))
+	}
+	return out
 }
 
 func pipelineCommand(t *testing.T, platform string) string {
@@ -505,12 +546,17 @@ exit 22
 					write(t, filepath.Join(fakeBin, "sleep"), "#!/usr/bin/env bash\nexit 0\n")
 					cmd := exec.Command(bash, "-c", readinessCmd)
 					cmd.Dir = dir
-					cmd.Env = append(os.Environ(),
+					env := append(os.Environ(),
 						"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
-						"QUELOR_URL=http://quelord:8080",
 						"COUNT_FILE="+countFile,
 						"SUCCEED_ON="+strconv.Itoa(tc.succeedOn),
 					)
+					if platform == "forgejo" {
+						env = append(env, forgejoJobEnv(t)...)
+					} else {
+						env = append(env, "QUELOR_URL=http://quelord:8080")
+					}
+					cmd.Env = env
 					out, runErr := cmd.CombinedOutput()
 					if got := exitCode(t, runErr); got != tc.wantExit {
 						t.Fatalf("exit %d, want %d: %s", got, tc.wantExit, out)
