@@ -103,13 +103,15 @@ were captured earlier on `5b91db7`; this Docker run verifies the updated
 
 ## Admission contract
 
-`go test -v ./integrations/ci` executes the acquisition commands extracted
-from all three YAML files against a protocol fixture. All 39 contract tests
-passed (36 admission and signal cases—12 per platform: admit, work exit 7
-settled with 7, settle failure, defer, shed, degraded, deny, admit without a
-lease ID, unexpected acquire exit codes 1 and 2, and SIGINT/SIGTERM
-cancellation settled with 130/143—plus 2 parallel-unit uniqueness cases and 1
-demo daemon token-wiring check).
+`go test -v ./integrations/ci` executes the commands extracted from all three
+YAML files against a protocol fixture. All 46 contract tests passed (36
+admission and signal cases—12 per platform: admit, work exit 7 settled with 7,
+settle failure, defer, shed, degraded, deny, admit without a lease ID,
+unexpected acquire exit codes 1 and 2, and SIGINT/SIGTERM cancellation settled
+with 130/143—plus 2 parallel-unit uniqueness cases, 1 demo daemon token-wiring
+check, 4 readiness-loop and readiness-timeout cases across Woodpecker and
+Forgejo, and 3 install-step checks covering GitLab `before_script` plus the
+Woodpecker and Forgejo install commands).
 Refused work never prints the protected marker or calls settle. The GitLab
 check also verifies the project/pipeline/job unit and that input text
 containing shell syntax remains one literal demand argument; the Woodpecker

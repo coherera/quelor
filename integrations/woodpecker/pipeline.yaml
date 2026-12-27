@@ -12,7 +12,7 @@ steps:
       - go install github.com/coherera/quelor/cmd/quelor@da93052036340b0842c27a47631f2c2fcae569f5
       - curl --fail --silent --show-error --location https://raw.githubusercontent.com/coherera/quelor/da93052036340b0842c27a47631f2c2fcae569f5/examples/ci/quelor-run.sh --output /tmp/quelor-run.sh
       # Services start concurrently; poll readiness instead of a fixed sleep.
-      - for i in $(seq 1 60); do curl --fail --silent "$QUELOR_URL/healthz" && break; sleep 1; done
+      - ready=0; for i in $(seq 1 60); do if curl --fail --silent "$QUELOR_URL/healthz"; then ready=1; break; fi; sleep 1; done; [ "$ready" -eq 1 ] || { echo "quelord did not become ready" >&2; exit 1; }
       - JOB_ID=$(cat /proc/sys/kernel/random/uuid)
       - >-
         QUELOR_BIN=/tmp/quelor-bin/quelor bash /tmp/quelor-run.sh

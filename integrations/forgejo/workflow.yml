@@ -24,10 +24,15 @@ jobs:
         env:
           QUELOR_TOKEN: ${{ secrets.QUELOR_TOKEN }}
         run: |
+          ready=0
           for i in $(seq 1 60); do
-            curl --fail --silent "$QUELOR_URL/healthz" && break
+            if curl --fail --silent "$QUELOR_URL/healthz"; then
+              ready=1
+              break
+            fi
             sleep 1
           done
+          [ "$ready" -eq 1 ] || { echo "quelord did not become ready" >&2; exit 1; }
           JOB_ID=$(cat /proc/sys/kernel/random/uuid)
           QUELOR_BIN=/tmp/quelor-bin/quelor bash /tmp/quelor-run.sh \
             --unit "$QUELOR_UNIT/$JOB_ID" --demand runner_slots=1 --wait 30s \

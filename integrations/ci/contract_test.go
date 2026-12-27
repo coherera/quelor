@@ -386,3 +386,204 @@ func pipelineCommand(t *testing.T, platform string) string {
 		}
 	}
 }
+
+func pipelineReadinessCommand(t *testing.T, platform string) string {
+	t.Helper()
+	name := map[string]string{"woodpecker": "pipeline.yaml", "forgejo": "workflow.yml"}[platform]
+	f, err := os.Open("../" + platform + "/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var m map[string]any
+	if err := yaml.NewDecoder(f).Decode(&m); err != nil {
+		t.Fatal(err)
+	}
+	if platform == "woodpecker" {
+		steps := m["steps"].([]any)
+		commands := steps[0].(map[string]any)["commands"].([]any)
+		for _, c := range commands {
+			s := c.(string)
+			if strings.Contains(s, "/healthz") {
+				return "set -e\n" + s
+			}
+		}
+		t.Fatal("woodpecker readiness loop not found")
+	}
+	jobs := m["jobs"].(map[string]any)
+	steps := jobs["heavy-tests"].(map[string]any)["steps"].([]any)
+	s := steps[len(steps)-1].(map[string]any)["run"].(string)
+	idx := strings.Index(s, "JOB_ID=")
+	if idx < 0 {
+		t.Fatal("forgejo readiness loop missing JOB_ID boundary")
+	}
+	return "set -e\n" + s[:idx]
+}
+
+func pipelineInstallCommand(t *testing.T, platform string) string {
+	t.Helper()
+	name := map[string]string{"gitlab": "template.yml", "woodpecker": "pipeline.yaml", "forgejo": "workflow.yml"}[platform]
+	f, err := os.Open("../" + platform + "/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	d := yaml.NewDecoder(f)
+	for {
+		var m map[string]any
+		if err := d.Decode(&m); err == io.EOF {
+			t.Fatal("install commands not found for " + platform)
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if platform == "gitlab" {
+			if job, ok := m[".quelor"].(map[string]any); ok {
+				lines := job["before_script"].([]any)
+				parts := make([]string, 0, len(lines))
+				for _, l := range lines {
+					parts = append(parts, l.(string))
+				}
+				return "set -e\n" + strings.Join(parts, "\n")
+			}
+		}
+		if platform == "woodpecker" {
+			steps := m["steps"].([]any)
+			commands := steps[0].(map[string]any)["commands"].([]any)
+			parts := make([]string, 0, 3)
+			for _, c := range commands {
+				s := c.(string)
+				if strings.Contains(s, "/healthz") {
+					break
+				}
+				parts = append(parts, s)
+			}
+			return "set -e\n" + strings.Join(parts, "\n")
+		}
+		if platform == "forgejo" {
+			jobs := m["jobs"].(map[string]any)
+			steps := jobs["heavy-tests"].(map[string]any)["steps"].([]any)
+			return "set -e\n" + steps[0].(map[string]any)["run"].(string)
+		}
+	}
+}
+
+func TestPipelineReadinessLoopAndTimeout(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal("pipeline contract checks require Bash on the Linux runner:", err)
+	}
+	for _, platform := range []string{"woodpecker", "forgejo"} {
+		t.Run(platform, func(t *testing.T) {
+			readinessCmd := pipelineReadinessCommand(t, platform)
+			for _, tc := range []struct {
+				name       string
+				succeedOn  int
+				wantExit   int
+				wantPolls  int
+				wantStderr string
+			}{
+				{"becomes-ready", 3, 0, 3, ""},
+				{"readiness-timeout", 0, 1, 60, "quelord did not become ready"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					dir := t.TempDir()
+					fakeBin := filepath.Join(dir, "bin")
+					if err := os.MkdirAll(fakeBin, 0755); err != nil {
+						t.Fatal(err)
+					}
+					countFile := filepath.Join(dir, "polls")
+					write(t, filepath.Join(fakeBin, "curl"), `#!/usr/bin/env bash
+n=0
+[ -f "$COUNT_FILE" ] && n=$(cat "$COUNT_FILE")
+n=$((n + 1))
+printf '%s' "$n" >"$COUNT_FILE"
+if [ "$SUCCEED_ON" -gt 0 ] && [ "$n" -ge "$SUCCEED_ON" ]; then
+  exit 0
+fi
+exit 22
+`)
+					write(t, filepath.Join(fakeBin, "sleep"), "#!/usr/bin/env bash\nexit 0\n")
+					cmd := exec.Command(bash, "-c", readinessCmd)
+					cmd.Dir = dir
+					cmd.Env = append(os.Environ(),
+						"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+						"QUELOR_URL=http://quelord:8080",
+						"COUNT_FILE="+countFile,
+						"SUCCEED_ON="+strconv.Itoa(tc.succeedOn),
+					)
+					out, runErr := cmd.CombinedOutput()
+					if got := exitCode(t, runErr); got != tc.wantExit {
+						t.Fatalf("exit %d, want %d: %s", got, tc.wantExit, out)
+					}
+					if tc.wantStderr != "" && !strings.Contains(string(out), tc.wantStderr) {
+						t.Fatalf("output missing %q: %s", tc.wantStderr, out)
+					}
+					rawPolls, err := os.ReadFile(countFile)
+					if err != nil {
+						t.Fatal(err)
+					}
+					polls, err := strconv.Atoi(strings.TrimSpace(string(rawPolls)))
+					if err != nil || polls != tc.wantPolls {
+						t.Fatalf("poll count = %q, want %d", string(rawPolls), tc.wantPolls)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestPipelineInstallSteps(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal("pipeline contract checks require Bash on the Linux runner:", err)
+	}
+	const pinnedSHA = "da93052036340b0842c27a47631f2c2fcae569f5"
+	for _, platform := range []string{"gitlab", "woodpecker", "forgejo"} {
+		t.Run(platform, func(t *testing.T) {
+			installCmd := pipelineInstallCommand(t, platform)
+			dir := t.TempDir()
+			fakeBin := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(fakeBin, 0755); err != nil {
+				t.Fatal(err)
+			}
+			logFile := filepath.Join(dir, "install.log")
+			write(t, filepath.Join(fakeBin, "go"), `#!/usr/bin/env bash
+printf 'go GOBIN=%s ARGS=%s\n' "$GOBIN" "$*" >>"$INSTALL_LOG"
+exit 0
+`)
+			write(t, filepath.Join(fakeBin, "curl"), `#!/usr/bin/env bash
+printf 'curl ARGS=%s\n' "$*" >>"$INSTALL_LOG"
+exit 0
+`)
+			cmd := exec.Command(bash, "-c", installCmd)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(),
+				"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"CI_PROJECT_DIR="+dir,
+				"INSTALL_LOG="+logFile,
+			)
+			if out, runErr := cmd.CombinedOutput(); runErr != nil {
+				t.Fatalf("install step failed: %v: %s", runErr, out)
+			}
+			raw, err := os.ReadFile(logFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logText := string(raw)
+			wantGo := "github.com/coherera/quelor/cmd/quelor@" + pinnedSHA
+			if !strings.Contains(logText, wantGo) {
+				t.Fatalf("go install missing %q:\n%s", wantGo, logText)
+			}
+			wantCurl := "https://raw.githubusercontent.com/coherera/quelor/" + pinnedSHA + "/examples/ci/quelor-run.sh"
+			if !strings.Contains(logText, wantCurl) || !strings.Contains(logText, "--output") {
+				t.Fatalf("curl download missing pinned wrapper or --output:\n%s", logText)
+			}
+			if platform == "gitlab" {
+				wantBin := filepath.Join(dir, ".quelor", "bin")
+				if !strings.Contains(logText, "GOBIN="+wantBin) {
+					t.Fatalf("gitlab GOBIN mismatch, want %q:\n%s", wantBin, logText)
+				}
+			}
+		})
+	}
+}
