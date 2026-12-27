@@ -249,12 +249,25 @@ func TestDemoDaemonTokenWiring(t *testing.T) {
 }
 
 func TestDemoDaemonRefusesWithoutToken(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "quelord")
+	cfgRaw, err := os.ReadFile("quelord.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfgRaw), "listen: 0.0.0.0:8080") {
+		t.Fatalf("quelord.yaml missing expected non-loopback listen address:\n%s", cfgRaw)
+	}
+	tmpDir := t.TempDir()
+	// Bind an ephemeral port on the same non-loopback 0.0.0.0 interface so the
+	// test never collides with a daemon already listening on :8080 in CI.
+	cfgPath := filepath.Join(tmpDir, "quelord.yaml")
+	write(t, cfgPath, strings.Replace(string(cfgRaw), "listen: 0.0.0.0:8080", "listen: 0.0.0.0:0", 1))
+
+	bin := filepath.Join(tmpDir, "quelord")
 	build := exec.Command("go", "build", "-o", bin, "../../cmd/quelord")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build quelord: %v\n%s", err, out)
 	}
-	cmd := exec.Command(bin, "-config", "quelord.yaml")
+	cmd := exec.Command(bin, "-config", cfgPath)
 	var env []string
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "QUELOR_TOKEN=") {
@@ -267,7 +280,7 @@ func TestDemoDaemonRefusesWithoutToken(t *testing.T) {
 	if got := exitCode(t, err); got != 1 {
 		t.Fatalf("quelord without QUELOR_TOKEN exited %d, want 1:\n%s", got, out)
 	}
-	if !strings.Contains(string(out), "refusing to serve 0.0.0.0:8080 without authentication") {
+	if !strings.Contains(string(out), "refusing to serve 0.0.0.0:0 without authentication") {
 		t.Fatalf("unexpected output without QUELOR_TOKEN:\n%s", out)
 	}
 }
