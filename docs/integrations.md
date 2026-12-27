@@ -38,7 +38,7 @@ never treated as admit.
 | LiteLLM | #107 | **open** |
 | Claude Agent SDK | [example](../examples/agents/claude-agent-sdk) | on `main`, not yet in a release |
 | LangGraph, OpenAI Agents SDK | examples #108, #109 | **open** |
-| Provider 429 feedback | `observe()`; header helper #111 | **open** |
+| Provider 429 feedback | `observe()`; from response headers: [`observe_response`](../clients/python/README.md#report-provider-rate-limits) (Python) | `observe()` shipped in v0.3.0; the helper is on `main`, not yet in a release |
 | Model-provider quota as a live reading | #93 | **open** |
 | Machine load as a resource | `quelor admit --resource host_load` ([README](../README.md)) | on `main`, not yet in a release |
 
