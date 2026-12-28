@@ -8,7 +8,7 @@ if command -v jq >/dev/null 2>&1; then
   has_jq=true
   args+=(--json)
   if [ -n "$cli_output" ]; then
-    # Stage CLI outputs so an unreadable non-admit result cannot publish them.
+    # Stage CLI outputs before appending the Action's reset output.
     cli_output="$(mktemp)"
     trap 'rm -f "$cli_output"' EXIT
   fi
@@ -77,17 +77,14 @@ if ! fields="$(jq -ers '
      else "Rate-limit reading unavailable" end)
   ] | @tsv
 ' <<< "$result" 2>/dev/null)"; then
-  if [ "$code" -eq 0 ]; then
-    print_cli_stdout
-    printf '%s\n' 'quelor: could not parse admit JSON; keeping the CLI result' >&2
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then
-      publish_cli_output
-      printf 'reset=\n' >> "$GITHUB_OUTPUT"
-    fi
-    exit 0
+  print_cli_stdout
+  printf '%s\n' 'quelor: could not parse admission JSON; keeping the CLI result' >&2
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    publish_cli_output
+    printf 'reset=\n' >> "$GITHUB_OUTPUT"
   fi
-  printf '%s\n' 'quelor: could not parse admission JSON (jq is required)' >&2
-  exit 1
+  if [ "$code" -ne 0 ] && [ "$Q_FAIL" = "true" ]; then exit "$code"; fi
+  exit 0
 fi
 IFS=$'\t' read -r resource need remaining reset reason <<< "$fields"
 [ "$reset" != unknown ] || reset=""

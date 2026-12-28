@@ -9,7 +9,7 @@ trap 'rm -rf "$root"' EXIT
 cat > "$root/quelor" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$@" > "$Q_ARG_LOG"
+printf '%s\n' "$@" >> "$Q_ARG_LOG"
 if [ -n "${GITHUB_OUTPUT:-}" ] && [ -n "$Q_STUB_OUTPUT" ]; then
   printf '%s' "$Q_STUB_OUTPUT" >> "$GITHUB_OUTPUT"
 fi
@@ -27,6 +27,7 @@ run_case() {
   local line="$6" cli_output="$7" reset="$8" optional="$9"
   local want_stderr="${12:-}"
   local status=0 output="$root/output" summary="$root/summary"
+  : > "$root/args"
   printf 'existing summary\n' > "$summary"
   printf 'existing summary\n' > "$root/expected-summary"
   printf 'existing=1\n' > "$output"
@@ -37,7 +38,7 @@ run_case() {
   printf '%s\n' admit --resource github_api --need 5 > "$root/expected-args"
   if [ "$mode" != no-jq ]; then printf '%s\n' --json >> "$root/expected-args"; fi
   if [ "$optional" = true ]; then printf '%s\n' --optional >> "$root/expected-args"; fi
-  if { [ "$mode" = file ] || [ "$mode" = no-jq ]; } && [ "$want_exit" != 1 ]; then
+  if [ "$mode" = file ] || [ "$mode" = no-jq ]; then
     printf '%s' "$cli_output" >> "$root/expected"
     if [ "$cli_exit" = 0 ] || [ "$cli_exit" = 42 ] || [ "$cli_exit" = 43 ]; then
       printf 'reset=%s\n' "$reset" >> "$root/expected"
@@ -136,8 +137,7 @@ run_case 'defer without jq fails when requested' 42 42 true no-jq "$raw_defer" "
 run_case 'degraded without jq' 43 0 false no-jq "$raw_degraded" "$degraded" "" false "$raw_degraded"$'\n' "" "$no_jq_warning"
 run_case 'degraded without jq fails when requested' 43 43 true no-jq "$raw_degraded" "$degraded" "" false "$raw_degraded"$'\n' "" "$no_jq_warning"
 
-parse_error=$'quelor: could not parse admission JSON (jq is required)\n'
-parse_warning=$'quelor: could not parse admit JSON; keeping the CLI result\n'
+parse_warning=$'quelor: could not parse admission JSON; keeping the CLI result\n'
 for bad_json in "" 'garbage'; do
   fixture=empty
   bad_stdout=""
@@ -150,10 +150,12 @@ for bad_json in "" 'garbage'; do
       "$bad_json" "$admit" "" false "$bad_stdout" "" "$parse_warning"
     run_case "admit preserves $fixture text without jq (fail-on-defer=$fail)" 0 0 "$fail" no-jq \
       "$bad_json" "$admit" "" false "$bad_stdout"
-    run_case "defer rejects $fixture JSON (fail-on-defer=$fail)" 42 1 "$fail" file \
-      "$bad_json" "$defer" "" true "" "" "$parse_error"
-    run_case "degraded rejects $fixture JSON (fail-on-defer=$fail)" 43 1 "$fail" file \
-      "$bad_json" "$degraded" "" false "" "" "$parse_error"
+    defer_exit=0 degraded_exit=0
+    if [ "$fail" = true ]; then defer_exit=42 degraded_exit=43; fi
+    run_case "defer preserves $fixture JSON (fail-on-defer=$fail)" 42 "$defer_exit" "$fail" file \
+      "$bad_json" "$defer" "" true "$bad_stdout" "" "$parse_warning"
+    run_case "degraded preserves $fixture JSON (fail-on-defer=$fail)" 43 "$degraded_exit" "$fail" file \
+      "$bad_json" "$degraded" "" false "$bad_stdout" "" "$parse_warning"
   done
 done
 
