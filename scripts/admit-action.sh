@@ -8,7 +8,7 @@ if command -v jq >/dev/null 2>&1; then
   has_jq=true
   args+=(--json)
   if [ -n "$cli_output" ]; then
-    # Publish CLI outputs only after its JSON has been parsed successfully.
+    # Stage CLI outputs so an unreadable non-admit result cannot publish them.
     cli_output="$(mktemp)"
     trap 'rm -f "$cli_output"' EXIT
   fi
@@ -19,10 +19,27 @@ result="$(GITHUB_OUTPUT="$cli_output" quelor "${args[@]}")"
 code=$?
 set -e
 
-if [ "$has_jq" = false ]; then
-  case "$code" in 0|42|43) ;; *) exit "$code";; esac
-  # Keep the original text-mode gate behavior on runners without jq.
+print_cli_stdout() {
   if [ -n "$result" ]; then printf '%s\n' "$result"; fi
+}
+
+publish_cli_output() {
+  if [ "$has_jq" = true ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+    cat "$cli_output" >> "$GITHUB_OUTPUT"
+  fi
+}
+
+case "$code" in
+  0|42|43) ;;
+  *)
+    print_cli_stdout
+    publish_cli_output || printf '%s\n' 'quelor: could not publish CLI outputs' >&2
+    exit "$code";;
+esac
+
+if [ "$has_jq" = false ]; then
+  # Keep the original text-mode gate behavior on runners without jq.
+  print_cli_stdout
   reset=""
   if [[ "$result" =~ [[:space:]]reset=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$ ]]; then
     if [ "${BASH_REMATCH[1]}" != "1970-01-01T00:00:00Z" ]; then
@@ -41,7 +58,6 @@ case "$code" in
   0) verdict=admit;;
   42) verdict=defer;;
   43) verdict=degraded;;
-  *) exit "$code";;
 esac
 
 # Read the pinned CLI's JSON once. Error reasons can contain request details,
@@ -61,6 +77,15 @@ if ! fields="$(jq -ers '
      else "Rate-limit reading unavailable" end)
   ] | @tsv
 ' <<< "$result" 2>/dev/null)"; then
+  if [ "$code" -eq 0 ]; then
+    print_cli_stdout
+    printf '%s\n' 'quelor: could not parse admit JSON; keeping the CLI result' >&2
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then
+      publish_cli_output
+      printf 'reset=\n' >> "$GITHUB_OUTPUT"
+    fi
+    exit 0
+  fi
   printf '%s\n' 'quelor: could not parse admission JSON (jq is required)' >&2
   exit 1
 fi
@@ -68,10 +93,8 @@ IFS=$'\t' read -r resource need remaining reset reason <<< "$fields"
 [ "$reset" != unknown ] || reset=""
 printf '%s %s need=%s remaining=%s reset=%s\n' "$verdict" "$resource" "$need" "$remaining" "$reset"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
-  {
-    cat "$cli_output"
-    printf 'reset=%s\n' "$reset"
-  } >> "$GITHUB_OUTPUT"
+  publish_cli_output
+  printf 'reset=%s\n' "$reset" >> "$GITHUB_OUTPUT"
 fi
 
 if [ "$code" -ne 0 ]; then

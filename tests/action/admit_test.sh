@@ -109,7 +109,13 @@ run_case 'defer with failure flag' 42 42 true file "$defer_json" "$defer" "$time
 run_case 'degraded with missing reset' 43 0 false file "$required_json" "$required" "" false "$required_log" "$required_summary"
 run_case 'degraded with epoch reset' 43 43 true file "$(result 0 '1970-01-01T00:00:00Z' '"remaining 0 < need 5; demand is required"')" "$required" "" false "$required_log" "$required_summary"
 run_case 'degraded hides error detail' 43 43 true file "$unknown_json" "$degraded" "" false "$unknown_log" "$unknown_summary"
-run_case 'unexpected exit' 9 9 false file "" "" "" false ""
+unexpected_stdout=$'first diagnostic\nsecond diagnostic'
+for mode in file no-jq; do
+  for fail in false true; do
+    run_case "unexpected exit ($mode, fail-on-defer=$fail)" 9 9 "$fail" "$mode" \
+      "$unexpected_stdout" $'existing_cli=1\n' "" false "$unexpected_stdout"$'\n'
+  done
+done
 run_case 'empty GITHUB_OUTPUT' 42 0 false empty "$defer_json" "$defer" "" true "$defer_log" "$defer_summary"
 run_case 'unset GITHUB_OUTPUT' 0 0 false unset "$admit_json" "$admit" "" false "$admit_log"
 run_case 'unset summary path' 42 0 false no-summary "$defer_json" "$defer" "" true "$defer_log"
@@ -131,12 +137,24 @@ run_case 'degraded without jq' 43 0 false no-jq "$raw_degraded" "$degraded" "" f
 run_case 'degraded without jq fails when requested' 43 43 true no-jq "$raw_degraded" "$degraded" "" false "$raw_degraded"$'\n' "" "$no_jq_warning"
 
 parse_error=$'quelor: could not parse admission JSON (jq is required)\n'
+parse_warning=$'quelor: could not parse admit JSON; keeping the CLI result\n'
 for bad_json in "" 'garbage'; do
   fixture=empty
-  if [ -n "$bad_json" ]; then fixture=garbage; fi
-  run_case "admit rejects $fixture JSON" 0 1 false file "$bad_json" "$admit" "" false "" "" "$parse_error"
-  run_case "defer rejects $fixture JSON" 42 1 true file "$bad_json" "$defer" "" true "" "" "$parse_error"
-  run_case "degraded rejects $fixture JSON" 43 1 false file "$bad_json" "$degraded" "" false "" "" "$parse_error"
+  bad_stdout=""
+  if [ -n "$bad_json" ]; then
+    fixture=garbage
+    bad_stdout="$bad_json"$'\n'
+  fi
+  for fail in false true; do
+    run_case "admit preserves $fixture JSON (fail-on-defer=$fail)" 0 0 "$fail" file \
+      "$bad_json" "$admit" "" false "$bad_stdout" "" "$parse_warning"
+    run_case "admit preserves $fixture text without jq (fail-on-defer=$fail)" 0 0 "$fail" no-jq \
+      "$bad_json" "$admit" "" false "$bad_stdout"
+    run_case "defer rejects $fixture JSON (fail-on-defer=$fail)" 42 1 "$fail" file \
+      "$bad_json" "$defer" "" true "" "" "$parse_error"
+    run_case "degraded rejects $fixture JSON (fail-on-defer=$fail)" 43 1 "$fail" file \
+      "$bad_json" "$degraded" "" false "" "" "$parse_error"
+  done
 done
 
 missing_token_json=$(result 0 '0001-01-01T00:00:00Z' '"missing token: reading is unknown and is not treated as available"')
