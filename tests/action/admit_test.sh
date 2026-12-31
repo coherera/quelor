@@ -21,11 +21,12 @@ chmod +x "$root/quelor"
 run_case() {
   local name="$1" cli_exit="$2" want_exit="$3" fail_on_defer="$4" mode="$5"
   local line="$6" cli_output="$7" reset="$8" optional="$9"
+  local resource="${10:-github_api}"
   local status=0 output="$root/output"
   printf 'existing=1\n' > "$output"
   printf 'existing=1\n' > "$root/expected"
   printf '%s\n' "$line" > "$root/expected-stdout"
-  printf '%s\n' admit --resource github_api --need 5 > "$root/expected-args"
+  printf '%s\n' admit --resource "$resource" --need 5 > "$root/expected-args"
   if [ "$optional" = true ]; then printf '%s\n' --optional >> "$root/expected-args"; fi
   if [ "$mode" = file ]; then
     printf '%s' "$cli_output" >> "$root/expected"
@@ -40,7 +41,7 @@ run_case() {
       empty) export GITHUB_OUTPUT="";;
       unset) unset GITHUB_OUTPUT;;
     esac
-    export PATH="$root:$PATH" Q_RESOURCE=github_api Q_NEED=5 Q_OPTIONAL="$optional"
+    export PATH="$root:$PATH" Q_RESOURCE="$resource" Q_NEED=5 Q_OPTIONAL="$optional"
     export Q_FAIL="$fail_on_defer" Q_STUB_EXIT="$cli_exit" Q_STUB_OUTPUT="$cli_output"
     export Q_STUB_LINE="$line" Q_ARG_LOG="$root/args"
     bash "$script"
@@ -71,6 +72,7 @@ run_case 'malformed reset' 0 0 false file "admit github_api remaining=7 reset=un
 run_case 'epoch reset is empty' 43 0 false file "degraded github_api reset=1970-01-01T00:00:00Z" "$degraded" "" false
 run_case 'defer without failure flag' 42 0 false file "defer github_api reset=$timestamp" "$defer" "$timestamp" true
 run_case 'defer with failure flag' 42 42 true file "defer github_api reset=$timestamp" "$defer" "$timestamp" true
+run_case 'search budget defers' 42 0 false file "defer github_search remaining=0 reset=$timestamp" "$defer" "$timestamp" true github_search
 run_case 'degraded with failure flag' 43 43 true file "degraded github_api reset=1970-01-01T00:00:00Z" "$degraded" "" false
 run_case 'unexpected exit bypasses reset handling' 9 9 false file "error github_api reset=$timestamp" "" "" false
 run_case 'empty GITHUB_OUTPUT' 0 0 false empty "admit github_api reset=$timestamp" "$admit" "" false

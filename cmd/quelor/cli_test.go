@@ -113,6 +113,32 @@ func TestAdmitEndToEnd(t *testing.T) {
 	}
 }
 
+func TestAdmitGitHubSearch(t *testing.T) {
+	srv := rateServer(t, http.StatusOK, 0, `{
+		"resources": {
+			"core": {"limit": 5000, "remaining": 4999, "reset": 1793462400},
+			"search": {"limit": 30, "remaining": 2, "reset": 1793458800}
+		}
+	}`)
+	for _, tc := range []struct {
+		need    string
+		verdict string
+		exit    int
+	}{
+		{need: "2", verdict: "admit", exit: 0},
+		{need: "3", verdict: "defer", exit: 42},
+	} {
+		t.Run(tc.verdict, func(t *testing.T) {
+			args := []string{"admit", "--resource", "github_search", "--need", tc.need, "--optional", "--api-url", srv.URL}
+			code, stdout, stderr := execCLI(t, args, "", githubEnv("test-token", ""))
+			want := fmt.Sprintf("%s github_search need=%s remaining=2 reset=2026-10-31T15:00:00Z", tc.verdict, tc.need)
+			if code != tc.exit || strings.TrimSpace(stdout) != want || stderr != "" {
+				t.Fatalf("need %s: exit %d, stdout %q, stderr %q; want exit %d and %q", tc.need, code, stdout, stderr, tc.exit, want)
+			}
+		})
+	}
+}
+
 func TestAdmitHostLoad(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, content string) string {
