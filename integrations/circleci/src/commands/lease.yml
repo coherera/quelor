@@ -1,0 +1,65 @@
+description: >
+  Get a Quelor lease and renew it in the background. Put the work after this
+  command and quelor/settle as the last step. The quelor binary must already be
+  installed. Set QUELOR_URL and, if the daemon needs it, QUELOR_TOKEN in the
+  project settings or a context.
+parameters:
+  demand:
+    type: string
+    description: Resource and quantity, as resource=n.
+  wait:
+    type: string
+    default: 10m
+    description: Longest time to wait for admission (Go duration).
+  priority:
+    type: enum
+    default: change
+    enum: [operator-directive, release-critical, change, scheduled, maintenance]
+    description: Lease priority.
+  url:
+    type: string
+    default: ""
+    description: Daemon URL. Empty means $QUELOR_URL.
+  holder:
+    type: string
+    default: ""
+    description: Holder id. Empty means $QUELOR_HOLDER, or "circleci".
+  unit:
+    type: string
+    default: ""
+    description: Unit id. Empty builds one from the project, build and node.
+  renew_every:
+    type: integer
+    default: 10
+    description: Seconds between renewals. Keep 2 x (this + 3) under lease_ttl.
+  skip_exit:
+    type: integer
+    default: 0
+    description: >
+      What to do on defer, shed or degraded. 0 stops the job here as
+      successful. Any other value fails the step with that exit status.
+  quelor_bin:
+    type: string
+    default: quelor
+    description: Name or path of the quelor binary.
+steps:
+  - run:
+      name: Quelor lease
+      # A long wait prints nothing, so do not let CircleCI stop it.
+      no_output_timeout: 5h
+      environment:
+        QUELOR_ORB_DEMAND: << parameters.demand >>
+        QUELOR_ORB_WAIT: << parameters.wait >>
+        QUELOR_ORB_PRIORITY: << parameters.priority >>
+        QUELOR_ORB_URL: << parameters.url >>
+        QUELOR_ORB_HOLDER: << parameters.holder >>
+        QUELOR_ORB_UNIT: << parameters.unit >>
+        QUELOR_ORB_RENEW_EVERY: << parameters.renew_every >>
+        QUELOR_ORB_SKIP_EXIT: << parameters.skip_exit >>
+        QUELOR_ORB_BIN: << parameters.quelor_bin >>
+      command: << include(scripts/lease.sh) >>
+  - run:
+      name: Quelor renew
+      background: true
+      no_output_timeout: 5h
+      command: << include(scripts/renew.sh) >>
