@@ -69,7 +69,7 @@ $ GITHUB_TOKEN=$(gh auth token) quelor admit --resource github_api --need 50
 admit github_api need=50 remaining=4950 reset=2026-10-31T15:00:00Z
 ```
 
-Exit codes are as in "Try it in 2 minutes" above. The Action keeps the existing `verdict` and `remaining` outputs. Gate later steps on `steps.gate.outputs.verdict == 'admit'`. Set `fail-on-defer: 'true'` to fail on `defer` or `degraded`.
+Exit codes are as in "Try it in 2 minutes" above. The Action keeps the existing `verdict` and `remaining` outputs. Gate later steps on `steps.gate.outputs.verdict == 'admit'`. Set `fail-on-defer: 'true'` to fail on `defer` or `degraded`. Install `jq` on self-hosted runners to enable the job summary and notice for those outcomes. Without `jq`, the gate keeps the CLI output and `fail-on-defer` behavior and logs a short warning when it skips the summary and notice.
 
 For an optional step that searches issues or repositories, check the GitHub search budget with
 `quelor admit --resource github_search --need 5 --optional` and set `GITHUB_TOKEN` to the token the step will use.
