@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -417,6 +418,93 @@ func TestHardBudgetRefundsUnconsumed(t *testing.T) {
 	}
 }
 
+func TestSettleChargesOverspend(t *testing.T) {
+	for _, model := range []resource.CapacityModel{resource.ModelHardBudget, resource.ModelWindowBucket} {
+		t.Run(string(model), func(t *testing.T) {
+			clk := baseClock()
+			usd := manifest("usd", model, 100, resource.UnknownDeny)
+			if model == resource.ModelWindowBucket {
+				usd.Window = resource.Duration(time.Hour)
+			}
+			e, tw, _ := newTestEngine(t, clk, []resource.Manifest{
+				usd,
+				manifest("slots", resource.ModelLease, 4, resource.UnknownHoldCursor),
+			}, nil, nil)
+			lease := acquireLease(t, e, work("u", "h1", map[string]int64{"usd": 10, "slots": 1}, ""), "")
+			req := quelor.SettleRequest{
+				LeaseID:  lease.ID,
+				HolderID: "h1",
+				Consumed: map[string]int64{"usd": 1000, "slots": 3},
+			}
+			first, err := e.SettleLease(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := e.SettleLease(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !again.Duplicate {
+				t.Fatal("second settle is not a duplicate")
+			}
+			for _, got := range []quelor.SettleResult{first, again} {
+				if got.Consumed["usd"] != 1000 || got.Delta["usd"] != -990 {
+					t.Fatalf("overspend not reported: %+v", got)
+				}
+				if got.Consumed["slots"] != 1 || got.Delta["slots"] != 0 {
+					t.Fatalf("lease model not clamped: %+v", got)
+				}
+				if len(got.Stamps) != 1 || got.Stamps[0] != "overspend:usd" {
+					t.Fatalf("stamps = %v", got.Stamps)
+				}
+			}
+			recs := tw.Records()
+			if last := recs[len(recs)-1]; len(last.Stamps) != 1 || last.Stamps[0] != "overspend:usd" || last.Consumed["usd"] != 1000 {
+				t.Fatalf("trace = %+v", last)
+			}
+			if k := acquireVerdict(t, e, work("next", "h2", map[string]int64{"usd": 1}, "")); k == quelor.Admit {
+				t.Fatal("admitted on an overspent budget")
+			}
+			if k := acquireVerdict(t, e, work("slots", "h2", map[string]int64{"slots": 4}, "")); k != quelor.Admit {
+				t.Fatalf("slots not released: %s", k)
+			}
+		})
+	}
+}
+
+func TestSettleOverspendAfterWindowReset(t *testing.T) {
+	clk := baseClock()
+	usd := manifest("usd", resource.ModelWindowBucket, 100, resource.UnknownDeny)
+	usd.Window = resource.Duration(time.Second)
+	e, tw, _ := newTestEngine(t, clk, []resource.Manifest{usd}, nil, nil)
+	lease := acquireLease(t, e, work("u", "h1", map[string]int64{"usd": 10}, ""), "")
+	taken := e.res["usd"].winID
+	clk.t = clk.t.Add(1500 * time.Millisecond)
+	e.Advance(clk.Now())
+	if e.res["usd"].winID == taken {
+		t.Fatal("window did not reset")
+	}
+
+	got, err := e.SettleLease(context.Background(), quelor.SettleRequest{
+		LeaseID:  lease.ID,
+		HolderID: "h1",
+		Consumed: map[string]int64{"usd": 1000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing was charged, so the settle must not claim an overspend.
+	if got.Consumed["usd"] != 10 || got.Delta["usd"] != 0 || len(got.Stamps) != 0 {
+		t.Fatalf("settlement = %+v", got)
+	}
+	if rec, ok := findTrace(tw.Records(), trace.OpSettle); !ok || rec.Consumed["usd"] != 10 || len(rec.Stamps) != 0 {
+		t.Fatalf("trace = %+v", rec)
+	}
+	if k := acquireVerdict(t, e, work("next", "h2", map[string]int64{"usd": 100}, "")); k != quelor.Admit {
+		t.Fatalf("new window was charged: %s", k)
+	}
+}
+
 func TestSettleClassifiesRateLimitLog(t *testing.T) {
 	clk := baseClock()
 	e, tw, _ := newTestEngine(t, clk, []resource.Manifest{
@@ -627,6 +715,83 @@ func TestCircuitProbeSettleCloses(t *testing.T) {
 	// Both slots work again once the breaker is closed.
 	if k := acquireVerdict(t, e, work("after-2", "h1", map[string]int64{"up": 1}, "")); k != quelor.Admit {
 		t.Fatalf("closed circuit did not restore capacity: %s", k)
+	}
+}
+
+// Production call sites pass only "settle" (SettleLease) and "expire"
+// (Advance). Any other reason that releases an in-flight probe must fail
+// closed: re-open the breaker and free the probe slot so half-open cannot
+// stick forever if a new release path appears.
+func TestReleaseLockedUnknownReasonReopensProbe(t *testing.T) {
+	clk := baseClock()
+	e, _, _ := newTestEngine(t, clk, []resource.Manifest{
+		manifest("up", resource.ModelCircuit, 2, resource.UnknownHoldCursor),
+	}, nil, nil)
+
+	opened := false
+	for i := 0; i < 20; i++ {
+		if err := e.Observe(context.Background(), quelor.Observation{Resource: "up", HTTPStatus: 503}); err != nil {
+			t.Fatal(err)
+		}
+		if acquireVerdict(t, e, work(fmt.Sprintf("closed-%d", i), "h1", map[string]int64{"up": 1}, "")) != quelor.Admit {
+			opened = true
+			break
+		}
+	}
+	if !opened {
+		t.Fatal("503 observations did not open the circuit")
+	}
+	for i := 0; i < 4; i++ {
+		clk.t = clk.t.Add(time.Hour)
+		_ = e.Advance(clk.t)
+	}
+
+	probe := acquireLease(t, e, work("probe", "h1", map[string]int64{"up": 1}, ""), "")
+	if k := acquireVerdict(t, e, work("second", "h1", map[string]int64{"up": 1}, "")); k == quelor.Admit {
+		t.Fatal("half-open circuit admitted a second demand beside the probe")
+	}
+
+	sub := e.Subscribe()
+	e.mu.Lock()
+	rec := e.leases[probe.ID]
+	if rec == nil || rec.probe == nil || !rec.probe["up"] {
+		e.mu.Unlock()
+		t.Fatal("probe lease missing circuit probe mark")
+	}
+	_ = e.releaseLocked(rec, nil, clk.Now(), "cancel")
+	e.mu.Unlock()
+
+	sawOpen, sawClosed := false, false
+	for _, ev := range drainEvents(sub) {
+		switch ev.Kind {
+		case "circuit-open":
+			sawOpen = true
+		case "circuit-closed":
+			sawClosed = true
+		}
+	}
+	if sawClosed {
+		t.Fatal("unknown release reason closed the circuit")
+	}
+	if !sawOpen {
+		t.Fatal("unknown release reason did not re-open the circuit")
+	}
+
+	var circ circuitMode
+	var inFlight bool
+	e.mu.Lock()
+	s := e.res["up"]
+	circ = s.circ
+	inFlight = s.probeInFlight
+	e.mu.Unlock()
+	if circ != modeOpen {
+		t.Fatalf("circuit mode = %v, want open", circ)
+	}
+	if inFlight {
+		t.Fatal("probe slot still held after unknown-reason release")
+	}
+	if k := acquireVerdict(t, e, work("after-cancel", "h1", map[string]int64{"up": 1}, "")); k == quelor.Admit {
+		t.Fatalf("admitted while re-opened after unknown-reason release: %s", k)
 	}
 }
 
@@ -1039,6 +1204,69 @@ func unreachableOnRenew(status decider.Status) decider.Decider {
 	})
 }
 
+// A closed circuit admits any amount, so its unit totals can pass MaxInt64.
+func TestUnitTotalsDoNotOverflow(t *testing.T) {
+	const half = math.MaxInt64 / 2
+	tests := []struct {
+		name   string
+		quota  int64 // 0 is unlimited
+		amount int64
+		admits int // of three equal amounts
+	}{
+		{"no quota", 0, half, 2},
+		{"largest quota", math.MaxInt64, half, 2},
+		{"quota below the total", half, half, 1},
+		{"small amounts", 0, 1, 3},
+	}
+	for _, tt := range tests {
+		setup := func(t *testing.T) *Engine {
+			e, _, _ := newTestEngine(t, baseClock(), []resource.Manifest{
+				manifest("up", resource.ModelCircuit, 1, resource.UnknownHoldCursor),
+			}, nil, func(cfg *Config) {
+				cfg.DefaultQuota = Quota{MaxUnits: map[string]int64{"up": tt.quota}}
+			})
+			return e
+		}
+		check := func(t *testing.T, e *Engine, admits int) {
+			t.Helper()
+			if got, want := e.holders["h1"].units["up"], tt.amount*int64(tt.admits); admits != tt.admits || got != want {
+				t.Fatalf("admitted %d holding %d, want %d holding %d", admits, got, tt.admits, want)
+			}
+		}
+		t.Run(tt.name+" acquire", func(t *testing.T) {
+			e := setup(t)
+			admits := 0
+			for i := range 3 {
+				if acquireVerdict(t, e, work(fmt.Sprintf("u%d", i), "h1", map[string]int64{"up": tt.amount}, "")) == quelor.Admit {
+					admits++
+				}
+			}
+			check(t, e, admits)
+		})
+		t.Run(tt.name+" renew", func(t *testing.T) {
+			e := setup(t)
+			lease := acquireLease(t, e, work("u", "h1", map[string]int64{"up": tt.amount}, ""), "")
+			admits := 1
+			for range 2 {
+				got, err := e.RenewLease(context.Background(), quelor.RenewRequest{
+					LeaseID: lease.ID, HolderID: "h1", Delta: map[string]int64{"up": tt.amount},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Verdict.Kind == quelor.Admit {
+					admits++
+				}
+				lease = *got.Lease
+			}
+			check(t, e, admits)
+			if lease.Declared["up"] != tt.amount*int64(tt.admits) {
+				t.Fatalf("declared %d", lease.Declared["up"])
+			}
+		})
+	}
+}
+
 func TestRenewQuotaAndAtomicReserve(t *testing.T) {
 	t.Run("holder quota", func(t *testing.T) {
 		clk := baseClock()
@@ -1171,5 +1399,104 @@ func TestStoreSettledFIFO(t *testing.T) {
 	}
 	if got := e.settled["L1"].Declared["slots"]; got != 1 {
 		t.Fatalf("stored declared mutated: %d", got)
+	}
+}
+
+// externalEngine registers each manifest with the matching reader (nil means
+// engine-local) so renew sees the same external readings acquire does.
+func externalEngine(t *testing.T, clk *testClock, manifests []resource.Manifest, readers map[string]resource.Reader) *Engine {
+	t.Helper()
+	e, _, _ := newTestEngine(t, clk, nil, nil, func(cfg *Config) {
+		reg := resource.NewRegistry(clk.Now)
+		for _, m := range manifests {
+			if err := reg.Register(m, readers[m.ID]); err != nil {
+				t.Fatalf("register %s: %v", m.ID, err)
+			}
+		}
+		cfg.Registry = reg
+	})
+	return e
+}
+
+func TestRenewDeltaUnknownExternalReadingDenyPolicy(t *testing.T) {
+	clk := baseClock()
+	rdr := resource.NewStaticReader(quelor.Reading{Available: 1000, Capacity: 1000, Known: true, ObservedAt: clk.t})
+	e := externalEngine(t, clk, []resource.Manifest{
+		manifest("gh", resource.ModelLease, 1000, resource.UnknownDeny),
+	}, map[string]resource.Reader{"gh": rdr})
+	lease := acquireLease(t, e, work("u", "h1", map[string]int64{"gh": 1}, ""), "")
+
+	rdr.Set(quelor.Reading{Known: false, ObservedAt: clk.t})
+	if k := acquireVerdict(t, e, work("fresh", "h2", map[string]int64{"gh": 1}, "")); k != quelor.Deny {
+		t.Fatalf("acquire with unknown reading: %s", k)
+	}
+
+	got, err := e.RenewLease(context.Background(), quelor.RenewRequest{
+		LeaseID: lease.ID, HolderID: "h1", Delta: map[string]int64{"gh": 500},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Verdict.Kind == quelor.Admit {
+		t.Fatalf("renew delta admitted on unknown reading: %+v", got.Verdict)
+	}
+	if got.Verdict.Reason != "renew-refused:unknown-reading:gh" || !got.Verdict.Hibernate {
+		t.Fatalf("verdict %+v", got.Verdict)
+	}
+	if got.Lease == nil || got.Lease.Declared["gh"] != 1 || got.Lease.Renewals != 0 || !got.Lease.ExpiresAt.Equal(lease.ExpiresAt) {
+		t.Fatalf("lease changed: %+v", got.Lease)
+	}
+	if e.Stats().RenewRefused != 1 || e.Stats().Renews != 0 {
+		t.Fatalf("stats %+v", e.Stats())
+	}
+
+	// A renew without a positive delta only slides the expiry and does not
+	// consult the external budget.
+	ext, err := e.RenewLease(context.Background(), quelor.RenewRequest{LeaseID: lease.ID, HolderID: "h1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ext.Verdict.Kind != quelor.Admit || ext.Lease.Renewals != 1 || ext.Lease.Declared["gh"] != 1 {
+		t.Fatalf("empty renew %+v %+v", ext.Verdict, ext.Lease)
+	}
+}
+
+func TestRenewDeltaExceedsExternalReading(t *testing.T) {
+	clk := baseClock()
+	rdr := resource.NewStaticReader(quelor.Reading{Available: 3, Capacity: 1000, Known: true, ObservedAt: clk.t})
+	e := externalEngine(t, clk, []resource.Manifest{
+		manifest("gh", resource.ModelLease, 1000, resource.UnknownDeny),
+	}, map[string]resource.Reader{"gh": rdr})
+	lease := acquireLease(t, e, work("u", "h1", map[string]int64{"gh": 1}, ""), "")
+
+	if k := acquireVerdict(t, e, work("big", "h2", map[string]int64{"gh": 500}, "")); k != quelor.Defer {
+		t.Fatalf("acquire above external reading: %s", k)
+	}
+
+	got, err := e.RenewLease(context.Background(), quelor.RenewRequest{
+		LeaseID: lease.ID, HolderID: "h1", Delta: map[string]int64{"gh": 500},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Verdict.Kind != quelor.Defer || !got.Verdict.Hibernate {
+		t.Fatalf("verdict %+v", got.Verdict)
+	}
+	if got.Verdict.Reason != "renew-refused:insufficient:gh" {
+		t.Fatalf("reason %q", got.Verdict.Reason)
+	}
+	if got.Lease == nil || got.Lease.Declared["gh"] != 1 || got.Lease.Renewals != 0 {
+		t.Fatalf("lease changed: %+v", got.Lease)
+	}
+
+	// A delta the external reading covers is still admitted.
+	ok, err := e.RenewLease(context.Background(), quelor.RenewRequest{
+		LeaseID: lease.ID, HolderID: "h1", Delta: map[string]int64{"gh": 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok.Verdict.Kind != quelor.Admit || ok.Lease.Declared["gh"] != 4 {
+		t.Fatalf("covered delta %+v %+v", ok.Verdict, ok.Lease)
 	}
 }

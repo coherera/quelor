@@ -18,13 +18,23 @@ import (
 )
 
 func main() {
-	os.Exit(run())
+	os.Exit(run(os.Args[1:]))
 }
 
-func run() (code int) {
-	configPath := flag.String("config", "", "path to config file")
-	showVersion := flag.Bool("version", false, "print version and exit")
-	flag.Parse()
+// notifyContext reports when the process should shut down.
+// The default watches SIGINT and SIGTERM. Tests replace it so a listener
+// can stop without a real signal.
+var notifyContext = signal.NotifyContext
+
+func run(args []string) (code int) {
+	fs := flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	configPath := fs.String("config", "", "path to config file")
+	insecureNoAuth := fs.Bool("insecure-no-auth", false, "allow a non-loopback listen address with no tokens configured")
+	showVersion := fs.Bool("version", false, "print version and exit")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 
 	if *showVersion {
 		fmt.Println(version.String())
@@ -77,10 +87,17 @@ func run() (code int) {
 		fmt.Fprintf(os.Stderr, "quelord: listen: %v\n", err)
 		return 1
 	}
-	srv := &http.Server{
-		Handler:           server.New(eng, server.Options{}),
-		ReadHeaderTimeout: 5 * time.Second,
+	if !cfg.AuthEnabled() {
+		fmt.Fprintln(os.Stderr, "quelord: authentication is disabled (no tokens configured)")
+		// The bound address is checked, not the configured one, so a host name
+		// or an empty host is judged by where it really listens.
+		if !isLoopback(ln.Addr()) && !*insecureNoAuth {
+			_ = ln.Close()
+			fmt.Fprintf(os.Stderr, "quelord: refusing to serve %s without authentication: set a token, listen on a loopback address, or pass -insecure-no-auth\n", cfg.Listen)
+			return 1
+		}
 	}
+	srv := newHTTPServer(server.New(eng, server.Options{}))
 	serveDone := make(chan error, 1)
 	go func() {
 		serveDone <- srv.Serve(ln)
@@ -88,7 +105,7 @@ func run() (code int) {
 
 	fmt.Printf("quelord listening on %s resources=%d\n", ln.Addr().String(), n)
 
-	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	select {
@@ -97,7 +114,8 @@ func run() (code int) {
 			fmt.Fprintf(os.Stderr, "quelord: shutdown: %v\n", err)
 			return 1
 		}
-		if err := <-serveDone; err != nil {
+		// Shutdown makes Serve return ErrServerClosed. That is a clean stop.
+		if err := <-serveDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
 			fmt.Fprintln(os.Stderr, "quelord: serve:", err)
 		}
 		return 0
@@ -107,6 +125,23 @@ func run() (code int) {
 			return 1
 		}
 		return 0
+	}
+}
+
+func isLoopback(addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	return ok && tcp.IP.IsLoopback()
+}
+
+// newHTTPServer returns the daemon's HTTP server with read, write and idle
+// limits so a slow or idle client cannot hold a connection open forever.
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 }
 

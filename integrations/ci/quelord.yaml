@@ -1,0 +1,11 @@
+# Disposable, job-local fixture for isolated CI service containers.
+# Listens on 0.0.0.0:8080 so the sibling CI job container can reach
+# http://quelord:8080 over the ephemeral job-private Docker network, and
+# requires a shared bearer token from QUELOR_TOKEN (#132).
+# Never publish port 8080 to the host or reuse this config on a shared daemon.
+listen: 0.0.0.0:8080
+shared_token_env: QUELOR_TOKEN
+resources:
+  - id: runner_slots
+    capacity_model: lease
+    capacity: 1

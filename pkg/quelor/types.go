@@ -171,13 +171,16 @@ type SettleResult struct {
 	LeaseID   string           `json:"lease_id"`
 	Declared  map[string]int64 `json:"declared"`
 	Consumed  map[string]int64 `json:"consumed"`
-	Delta     map[string]int64 `json:"delta"` // declared - consumed
+	Delta     map[string]int64 `json:"delta"` // declared - consumed; negative on an overspend
 	Duplicate bool             `json:"duplicate"`
 	Class     OutcomeClass     `json:"class,omitempty"`
 	// RuleID names why Class was chosen: a classifier rule id, "success" for
 	// a clean outcome, or "superseded" when a newer generation replaced the
 	// run. Empty when no outcome was classified or the ruleset default applied.
 	RuleID string `json:"rule_id,omitempty"`
+	// Stamps holds overspend:<resource> for each budget or window resource that
+	// was charged for consumption above the declared amount.
+	Stamps []string `json:"stamps,omitempty"`
 }
 
 // LeaseAPI is the engine surface conformance tests drive.

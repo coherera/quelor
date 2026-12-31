@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -60,6 +61,23 @@ func TestAcquireRefusalIsTypedAndTraced(t *testing.T) {
 		if err != nil || got.Verdict.Kind != quelor.Deny || got.Lease != nil {
 			t.Fatalf("%s: %+v %v", bad.UnitID, got, err)
 		}
+	}
+}
+
+func TestAcquireEmptyDemandsIsDenied(t *testing.T) {
+	for name, demands := range map[string]map[string]int64{"nil": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _ := newTestEngine(t, baseClock(), []resource.Manifest{
+				manifest("slots", resource.ModelLease, 1, resource.UnknownHoldCursor),
+			}, nil, nil)
+			res, err := e.AcquireLease(context.Background(), quelor.AcquireRequest{Envelope: work("u", "h1", demands, "")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Verdict.Kind != quelor.Deny || res.Verdict.Reason != "invalid-envelope:demands" || res.Lease != nil {
+				t.Fatalf("result %+v", res)
+			}
+		})
 	}
 }
 
@@ -256,5 +274,80 @@ func TestSettleResultRuleID(t *testing.T) {
 	}
 	if res.RuleID != "gha-rate-limit" || res.Class != quelor.ResourceExhausted {
 		t.Fatalf("429 settle %q %q", res.RuleID, res.Class)
+	}
+}
+
+func TestAuthenticateRefusesUnlistedHolderWhenHolderTokensSet(t *testing.T) {
+	clk := baseClock()
+	e, _, _ := newTestEngine(t, clk, []resource.Manifest{
+		manifest("cpu", resource.ModelLease, 20, resource.UnknownHoldCursor),
+	}, nil, func(cfg *Config) {
+		cfg.SharedToken = "shared"
+		cfg.HolderTokens = map[string]string{"alice": "aaa"}
+	})
+	cases := []struct {
+		holder, token string
+		want          bool
+	}{
+		{"alice", "aaa", true},
+		{"alice", "shared", false},
+		{"mallory", "shared", false},
+		{"", "shared", false},
+	}
+	for _, c := range cases {
+		if got := e.Authenticate(c.holder, c.token); got != c.want {
+			t.Errorf("Authenticate(%q,%q)=%v want %v", c.holder, c.token, got, c.want)
+		}
+	}
+}
+
+func TestAuthenticateSharedTokenOnly(t *testing.T) {
+	clk := baseClock()
+	e, _, _ := newTestEngine(t, clk, []resource.Manifest{
+		manifest("cpu", resource.ModelLease, 20, resource.UnknownHoldCursor),
+	}, nil, func(cfg *Config) { cfg.SharedToken = "shared" })
+	if !e.Authenticate("anyone", "shared") || e.Authenticate("anyone", "nope") || e.Authenticate("anyone", "") {
+		t.Fatal("shared token handling changed")
+	}
+}
+
+func TestModelCreditHardBudgetDeniesUnknownReading(t *testing.T) {
+	reg := resource.NewRegistry(nil)
+	manifest := resource.Manifest{
+		ID:            "model_spend_lifetime",
+		CapacityModel: resource.ModelHardBudget,
+		Capacity:      50000,
+		UnknownPolicy: resource.UnknownDeny,
+	}
+	reader := resource.FuncReader(func(context.Context) (quelor.Reading, error) {
+		return quelor.Reading{Known: false}, errors.New("provider reading unavailable")
+	})
+	if err := reg.Register(manifest, reader); err != nil {
+		t.Fatalf("register hard budget: %v", err)
+	}
+
+	e, err := New(Config{Registry: reg, Decider: admitAll()})
+	if err != nil {
+		t.Fatalf("new engine: %v", err)
+	}
+	defer func() {
+		if err := e.Close(); err != nil {
+			t.Errorf("close engine: %v", err)
+		}
+	}()
+
+	result, err := e.AcquireLease(context.Background(), quelor.AcquireRequest{
+		Envelope: work("model-credit-unknown-reading", "ci-smoke", map[string]int64{
+			"model_spend_lifetime": 1000,
+		}, quelor.PriorityChange),
+	})
+	if err != nil {
+		t.Fatalf("acquire with unknown hard-budget reading: %v", err)
+	}
+	if result.Verdict.Kind != quelor.Deny || result.Verdict.Reason != "unknown-reading:model_spend_lifetime" {
+		t.Fatalf("unknown hard-budget reading was not denied: %+v", result.Verdict)
+	}
+	if result.Lease != nil {
+		t.Fatalf("denied acquire returned a lease: %+v", result.Lease)
 	}
 }

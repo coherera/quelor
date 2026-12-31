@@ -1,14 +1,19 @@
-# Ordered GitHub Actions ruleset. First match wins.
+# Ordered GitHub Actions ruleset. First match wins, except that a log matching
+# defect_regex is not given a capacity or flaky class on log text alone.
 # A rule id is the stable sub-reason of its class: consumers that need finer
 # handling than the five classes (a long backoff for a spend wall, no retry for a
 # cancelled run) key on RuleID. The five OutcomeClass values are unchanged.
 id: gha-default
 default: unknown
+# A traceback is not listed, because a real outage in a Python client prints one
+# too; the exception names below are the ones an outage does not raise. TypeError
+# is left out because Node reports a failed connection as "TypeError: fetch failed".
+defect_regex: '(?m)(^\s*--- FAIL: |^FAIL\s|^panic: |^(E\s+)?(AssertionError|AttributeError|ImportError|IndexError|KeyError|ModuleNotFoundError|NameError|SyntaxError|ZeroDivisionError)\b|\berror TS\d+:|^\s*Tests:?\s+[1-9]\d* failed\b)'
 rules:
   - id: gha-rate-limit
     class: resource-exhausted
     http_status: [429]
-    log_regex: '(?i)(API rate limit exceeded|secondary rate limit|rate limit (hit|reached)|abuse detection|HTTP 429|Too Many Requests)'
+    log_regex: '(?i)(RATE_LIMITED|API rate limit already exceeded|API rate limit exceeded|secondary rate limit|rate limit (hit|reached)|abuse detection|HTTP 429|Too Many Requests)'
     note: GitHub API primary or secondary rate limit, including abuse detection.
   - id: gha-dependency
     class: dependency-unavailable
@@ -21,12 +26,16 @@ rules:
     note: Hosted runner infrastructure failure.
   - id: gha-rate-limit-text
     class: resource-exhausted
-    log_regex: '(?i)(rate limit exceeded|HTTP[ =:/]*429\b|status[ =:(]+429\b|Retry-After: \d+)'
-    note: Rate-limit wording the first rule does not cover (installation limit, bare 429 in a client log).
+    log_regex: '(?i)(rate limit exceeded|HTTP[ =:/]*429\b|status[ =:(]+429\b|Retry-After: \d+|(?m:^npm (ERR!|error) code E429[ \t]*\r?$))'
+    note: Rate-limit wording the first rule does not cover (installation limit, bare 429 in a client log, npm E429).
   - id: gha-budget-wall
     class: resource-exhausted
     log_regex: '(?i)(job was not started because .{0,80}(budget|spending limit|payments have failed)|spending limit needs to be increased|budget is preventing)'
     note: The job was refused before step 1 by an account spend cap. Back off for hours or days, not seconds; retrying cannot help until the cap lifts. Unreachable for an exit-0 refusal until v0.2 because Classify treats exit 0 with no error status as success before any rule runs (see the TODO in classify.go).
+  - id: gha-docker-pull-limit
+    class: resource-exhausted
+    log_regex: '(?im)^(Error response from daemon: )?toomanyrequests:[ \t]+You have reached your pull rate limit\b|^pull rate limit:[ \t]+toomanyrequests\b'
+    note: Docker Hub refused a pull because its pull-rate budget is exhausted. Authenticate or wait for the pull window to recover.
   - id: gha-quota
     class: resource-exhausted
     log_regex: '(?i)(artifact storage quota|storage quota (has been )?(hit|exceeded)|quota (has been )?exceeded|No space left on device)'
@@ -79,5 +88,5 @@ rules:
     note: Signature of a defect in the unit under test.
   - id: gha-build-defect
     class: real-defect
-    log_regex: '(?i)(ModuleNotFoundError|ERR_MODULE_NOT_FOUND|error TS\d+:|command not found|externally-managed-environment|Invalid workflow file|syntax error (near|at|in)|Tests +\d+ failed|\d+ failed, \d+ passed)'
+    log_regex: '(?i)(ModuleNotFoundError|ERR_MODULE_NOT_FOUND|error TS\d+:|command not found|externally-managed-environment|Invalid workflow file|syntax error (near|at|in)|Tests:? +\d+ failed|\d+ failed, \d+ passed)'
     note: Build, lint, type, test or workflow-file error in the checked-out code.

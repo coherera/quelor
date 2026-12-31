@@ -52,12 +52,16 @@ func TestManifestValidate(t *testing.T) {
 		{name: "gcra zero capacity", m: Manifest{ID: "a", CapacityModel: ModelGCRA, Capacity: 0, Window: Duration(time.Second)}, want: "capacity must be > 0"},
 		{name: "lease negative capacity", m: Manifest{ID: "a", CapacityModel: ModelLease, Capacity: -1}, want: "capacity must be > 0"},
 		{name: "circuit negative capacity", m: Manifest{ID: "a", CapacityModel: ModelCircuit, Capacity: -2}, want: "capacity must be >= 0"},
+		{name: "gcra largest capacity", m: Manifest{ID: "a", CapacityModel: ModelGCRA, Capacity: 1 << 53, Window: Duration(time.Second)}, want: ""},
+		{name: "gcra capacity too large", m: Manifest{ID: "a", CapacityModel: ModelGCRA, Capacity: 1<<53 + 1, Window: Duration(time.Second)}, want: "gcra capacity must be <= 9007199254740992"},
 		{name: "gcra missing window", m: Manifest{ID: "a", CapacityModel: ModelGCRA, Capacity: 1}, want: "window must be > 0"},
 		{name: "window bucket zero window", m: Manifest{ID: "a", CapacityModel: ModelWindowBucket, Capacity: 1, Window: 0}, want: "window must be > 0"},
 		{name: "lease negative window", m: Manifest{ID: "a", CapacityModel: ModelLease, Capacity: 1, Window: Duration(-time.Second)}, want: "window must be >= 0"},
 		{name: "negative freshness", m: Manifest{ID: "a", CapacityModel: ModelLease, Capacity: 1, FreshnessTTL: Duration(-time.Millisecond)}, want: "freshness_ttl"},
 		{name: "bad policy", m: Manifest{ID: "a", CapacityModel: ModelLease, Capacity: 1, UnknownPolicy: "sometimes"}, want: "unknown_policy"},
 		{name: "hard budget hold cursor", m: Manifest{ID: "a", CapacityModel: ModelHardBudget, Capacity: 1, UnknownPolicy: UnknownHoldCursor}, want: "hold_cursor"},
+		{name: "min capacity equals capacity", m: Manifest{ID: "a", CapacityModel: ModelLease, Capacity: 10, MinCapacity: 10}},
+		{name: "min capacity above capacity", m: Manifest{ID: "a", CapacityModel: ModelLease, Capacity: 10, MinCapacity: 11}, want: "min_capacity must not exceed capacity"},
 		{name: "negative min capacity", m: Manifest{ID: "a", CapacityModel: ModelLease, Capacity: 1, MinCapacity: -1}, want: "min_capacity"},
 		{name: "negative failure threshold", m: Manifest{ID: "a", CapacityModel: ModelCircuit, FailureThreshold: -1}, want: "failure_threshold"},
 		{name: "negative open for", m: Manifest{ID: "a", CapacityModel: ModelCircuit, OpenFor: Duration(-time.Second)}, want: "open_for"},
@@ -109,7 +113,7 @@ func TestWithDefaultsPreservesExplicit(t *testing.T) {
 	m := Manifest{
 		ID:               "a",
 		CapacityModel:    ModelLease,
-		Capacity:         2,
+		Capacity:         8,
 		Window:           Duration(5 * time.Second),
 		FreshnessTTL:     Duration(time.Second),
 		UnknownPolicy:    UnknownDeny,
@@ -204,7 +208,7 @@ func TestParseDefaults(t *testing.T) {
 		CapacityModel:    ModelLease,
 		Capacity:         4,
 		Window:           0,
-		FreshnessTTL:     0,
+		FreshnessTTL:     DefaultFreshnessTTL,
 		UnknownPolicy:    UnknownDeferShort,
 		MinCapacity:      1,
 		FailureThreshold: 3,
@@ -233,6 +237,7 @@ func TestParseManifestsShapes(t *testing.T) {
 		{name: "non-scalar duration", in: "id: a\ncapacity_model: gcra\ncapacity: 1\nwindow:\n  bad: 1\n", wantErr: "duration"},
 		{name: "bad model", in: "id: a\ncapacity_model: nope\ncapacity: 1\n", wantErr: "capacity_model"},
 		{name: "gcra missing window", in: "id: a\ncapacity_model: gcra\ncapacity: 1\n", wantErr: "window must be > 0"},
+		{name: "AIMD floor above capacity", in: "id: api\ncapacity_model: gcra\ncapacity: 10\nwindow: 1h\nmin_capacity: 50\n", wantErr: "min_capacity must not exceed capacity"},
 		{name: "fail open", in: "id: a\ncapacity_model: hard_budget\ncapacity: 1\nunknown_policy: hold_cursor\n", wantErr: "hold_cursor"},
 		{name: "missing id", in: "capacity_model: lease\ncapacity: 1\n", wantErr: "id required"},
 		{name: "syntax", in: "id: [\n", wantErr: "yaml"},
@@ -425,7 +430,7 @@ func TestLoadManifestFile(t *testing.T) {
 	if !sameIDs(idsOf(ms), []string{"a", "b"}) {
 		t.Fatalf("%v", idsOf(ms))
 	}
-	if ms[1].FailureThreshold != 4 || ms[1].OpenFor != Duration(time.Minute) || ms[1].Capacity != 0 {
+	if ms[1].FailureThreshold != 4 || ms[1].OpenFor != Duration(time.Minute) || ms[1].Capacity != 0 || ms[1].MinCapacity != 1 {
 		t.Fatalf("%+v", ms[1])
 	}
 	if _, err := LoadManifestFile(filepath.Join(dir, "missing.yaml")); err == nil {
@@ -451,4 +456,35 @@ func sameIDs(got, want []string) bool {
 		}
 	}
 	return true
+}
+
+func TestModelCreditExampleManifest(t *testing.T) {
+	ms, err := LoadManifestFile("../../examples/manifests/model-credits.yaml")
+	if err != nil {
+		t.Fatalf("load model credit example: %v", err)
+	}
+	if len(ms) != 2 {
+		t.Fatalf("got %d resources, want 2", len(ms))
+	}
+	want := []Manifest{
+		{
+			ID: "model_credits_monthly", CapacityModel: ModelWindowBucket,
+			Capacity: 20000, Window: Duration(720 * time.Hour), FreshnessTTL: DefaultFreshnessTTL,
+			UnknownPolicy: UnknownDeferShort, MinCapacity: 1,
+			FailureThreshold: 3, OpenFor: Duration(30 * time.Second),
+		},
+		{
+			ID: "model_spend_lifetime", CapacityModel: ModelHardBudget,
+			Capacity: 50000, FreshnessTTL: DefaultFreshnessTTL, UnknownPolicy: UnknownDeny, MinCapacity: 1,
+			FailureThreshold: 3, OpenFor: Duration(30 * time.Second),
+		},
+	}
+	for i := range want {
+		if ms[i] != want[i] {
+			t.Errorf("resource %d: got %+v, want %+v", i, ms[i], want[i])
+		}
+	}
+	if err := ms[1].Validate(); err != nil {
+		t.Fatalf("hard budget must validate: %v", err)
+	}
 }

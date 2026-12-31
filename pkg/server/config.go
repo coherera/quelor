@@ -186,79 +186,90 @@ func (c Config) sharedToken() string {
 	return c.SharedToken
 }
 
-// holderTokens merges per-holder tokens from the plaintext holder_tokens map,
-// then holder_tokens_file, then holder_tokens_env. A configured source that
-// cannot be read or parsed, or that yields no entries, is an error so a typo
-// cannot silently disable authentication. Tokens are never logged.
+// holderTokens merges per-holder tokens from the holder_tokens map, then
+// holder_tokens_file, then holder_tokens_env. A configured source that cannot
+// be read, or that has no entries or an incomplete one, is an error, so a typo
+// cannot disable authentication or lock out one holder without a word. Errors
+// never quote what a source holds, because that may be a token.
 func (c Config) holderTokens() (map[string]string, error) {
+	if c.HolderTokensFile == "" && c.HolderTokensEnv == "" {
+		return c.HolderTokens, nil
+	}
 	out := make(map[string]string)
 	for k, v := range c.HolderTokens {
-		if v != "" {
-			out[k] = v
-		}
+		out[k] = v
 	}
 	if c.HolderTokensFile != "" {
 		b, err := os.ReadFile(c.HolderTokensFile)
 		if err != nil {
-			return nil, fmt.Errorf("holder_tokens_file %s: %w", c.HolderTokensFile, err)
+			return nil, fmt.Errorf("holder_tokens_file: %w", err)
 		}
 		var fromFile map[string]string
 		if err := yaml.Unmarshal(b, &fromFile); err != nil {
-			return nil, fmt.Errorf("holder_tokens_file %s: %w", c.HolderTokensFile, err)
+			return nil, fmt.Errorf("holder_tokens_file %s: not a YAML map of holder to token", c.HolderTokensFile)
 		}
-		for k, v := range fromFile {
-			if v != "" {
-				out[k] = v
-			}
+		if err := addHolderTokens(out, fromFile); err != nil {
+			return nil, fmt.Errorf("holder_tokens_file %s: %w", c.HolderTokensFile, err)
 		}
 	}
 	if c.HolderTokensEnv != "" {
-		raw, ok := os.LookupEnv(c.HolderTokensEnv)
-		if !ok || raw == "" {
-			return nil, fmt.Errorf("holder_tokens_env %s is not set", c.HolderTokensEnv)
+		fromEnv, err := parseHolderTokens(os.Getenv(c.HolderTokensEnv))
+		if err != nil {
+			return nil, fmt.Errorf("holder_tokens_env %s: %w", c.HolderTokensEnv, err)
 		}
-		fromEnv := parseHolderTokens(raw)
-		if len(fromEnv) == 0 {
-			return nil, fmt.Errorf("holder_tokens_env %s has no holder tokens", c.HolderTokensEnv)
+		if err := addHolderTokens(out, fromEnv); err != nil {
+			return nil, fmt.Errorf("holder_tokens_env %s: %w", c.HolderTokensEnv, err)
 		}
-		for k, tok := range fromEnv {
-			out[k] = tok
-		}
-	}
-	if len(out) == 0 {
-		return nil, nil
 	}
 	return out, nil
 }
 
+// addHolderTokens copies src into dst. No entries, an empty holder or an empty
+// token is an error.
+func addHolderTokens(dst, src map[string]string) error {
+	if len(src) == 0 {
+		return errors.New("no holder tokens")
+	}
+	for k, v := range src {
+		if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
+			return errors.New("an entry has an empty holder or token")
+		}
+		dst[k] = v
+	}
+	return nil
+}
+
 // parseHolderTokens reads holder tokens as a JSON object or as a
 // comma-separated holder:token list.
-func parseHolderTokens(s string) map[string]string {
-	var fromJSON map[string]string
-	if err := json.Unmarshal([]byte(s), &fromJSON); err == nil {
-		out := make(map[string]string, len(fromJSON))
-		for k, v := range fromJSON {
-			if v != "" {
-				out[k] = v
-			}
-		}
-		return out
-	}
+func parseHolderTokens(s string) (map[string]string, error) {
+	s = strings.TrimSpace(s)
 	out := make(map[string]string)
+	if strings.HasPrefix(s, "{") {
+		if err := json.Unmarshal([]byte(s), &out); err != nil {
+			return nil, errors.New("not a JSON object of holder to token")
+		}
+		return out, nil
+	}
 	for _, part := range strings.Split(s, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
-		if i := strings.IndexAny(part, "=:"); i > 0 {
-			key := strings.TrimSpace(part[:i])
-			val := strings.TrimSpace(part[i+1:])
-			if key != "" && val != "" {
-				out[key] = val
-			}
+		holder, token, ok := strings.Cut(part, ":")
+		if !ok {
+			return nil, errors.New("an entry is not holder:token")
 		}
+		out[strings.TrimSpace(holder)] = strings.TrimSpace(token)
 	}
-	return out
+	return out, nil
+}
+
+// AuthEnabled reports whether callers must present a token. It is false when
+// neither a shared token (from the file or its environment variable) nor holder
+// tokens are set, and the lease API is then open to anyone who can reach it.
+// A configured token file or variable counts: Build fails when it has no tokens.
+func (c Config) AuthEnabled() bool {
+	return c.sharedToken() != "" || len(c.HolderTokens) > 0 || c.HolderTokensFile != "" || c.HolderTokensEnv != ""
 }
 
 func (c Config) buildDecider() (decider.Decider, error) {

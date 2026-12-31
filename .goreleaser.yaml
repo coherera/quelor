@@ -39,9 +39,21 @@ archives:
       - goos: windows
         formats: [zip]
     files: [LICENSE, NOTICE, README.md]
+sboms:
+  - artifacts: archive
 checksum:
   name_template: checksums.txt
+# checksums.txt covers every archive and SBOM, so signing it covers them all.
+# Keyless: the release workflow's own identity signs, and no key is stored.
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: [sign-blob, "--bundle=${signature}", "${artifact}", "--yes"]
+    output: true
 changelog:
   sort: asc
 release:
-  draft: false
+  draft: true # release.yml verifies the draft, then publishes it
+  replace_existing_draft: true # a run that failed before publishing can be started again
+  prerelease: auto # a tag like v1.2.3-rc.1 must not become the latest release

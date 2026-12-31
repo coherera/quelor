@@ -8,6 +8,9 @@ needs a test that fails without it.
 
 Sign off every commit (`git commit -s`).
 
+Want to connect Quelor to a CI system or agent framework you already use? Those are listed
+separately, with status, on [integrations.md](integrations.md).
+
 ## 1. Tests for `cmd/quelord`
 
 `go test -cover ./cmd/...` reports 0.0% for `cmd/quelord`. `run()` in
