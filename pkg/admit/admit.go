@@ -32,6 +32,9 @@ const exitAdmit = 0
 const exitDefer = 42
 const exitDegraded = 43
 
+// ResourceDockerHubPulls is the Docker Hub pull-budget resource.
+const ResourceDockerHubPulls = "dockerhub_pulls"
+
 // ErrMissingToken means no GitHub token was configured. The rate limit is
 // unknown and must not be treated as available.
 var ErrMissingToken = errors.New("github token is not set")
@@ -56,6 +59,11 @@ func now() time.Time {
 	nowMu.Lock()
 	defer nowMu.Unlock()
 	return nowFn()
+}
+
+// ResourceReader reads one named resource.
+type ResourceReader interface {
+	Read(context.Context, string) (Reading, error)
 }
 
 // Client reads GitHub rate-limit resources.

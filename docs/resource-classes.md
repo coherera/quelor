@@ -85,8 +85,10 @@ freshness; a probe error yields an unknown reading and `available` is forced to 
 `unknown_policy` matter when you embed the engine and pass readers to
 `resource.Registry.Register`. For a live external reading without a daemon, use
 `quelor admit` against GitHub's rate limits (`github_api`, `github_search`,
-`github_graphql`, `github_code_search`), which reads `/rate_limit` per call, or against
-`host_load`, which reads `/proc/loadavg`.
+`github_graphql`, `github_code_search`), which reads `/rate_limit` per call, against
+Docker Hub's pull budget (`dockerhub_pulls`), which reads its registry rate-limit
+headers per call, or against `host_load`, which reads `/proc/loadavg`. An unknown
+reading is never available capacity.
 
 ## Runner slots
 
