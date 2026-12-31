@@ -29,7 +29,7 @@ never treated as admit.
 | Any shell or CI system | [`quelor lease`](../README.md#run-the-daemon), [`examples/ci/quelor-run.sh`](../examples/ci/quelor-run.sh) | shipped in v0.3.0 |
 | GitLab CI | [template and guide](../integrations/gitlab/README.md) (#101) | on `main`, not yet in a release |
 | Buildkite | recipe below; plugin #102 | recipe here, **open** |
-| CircleCI | orb #103 | **open** |
+| CircleCI | [orb source and guide](../integrations/circleci/README.md) (#103) | in the repository, not yet in the orb registry |
 | Jenkins | recipe below; shared library #104 | recipe here, **open** |
 | Woodpecker, Forgejo Actions | [Woodpecker](../integrations/woodpecker/README.md), [Forgejo](../integrations/forgejo/README.md) (#105) | on `main`, not yet in a release |
 | Kubernetes Jobs | init-container lease #112 | **open** |
