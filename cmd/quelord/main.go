@@ -30,6 +30,7 @@ func run(args []string) (code int) {
 	fs := flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	configPath := fs.String("config", "", "path to config file")
+	insecureNoAuth := fs.Bool("insecure-no-auth", false, "allow a non-loopback listen address with no tokens configured")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -86,6 +87,16 @@ func run(args []string) (code int) {
 		fmt.Fprintf(os.Stderr, "quelord: listen: %v\n", err)
 		return 1
 	}
+	if !cfg.AuthEnabled() {
+		fmt.Fprintln(os.Stderr, "quelord: authentication is disabled (no tokens configured)")
+		// The bound address is checked, not the configured one, so a host name
+		// or an empty host is judged by where it really listens.
+		if !isLoopback(ln.Addr()) && !*insecureNoAuth {
+			_ = ln.Close()
+			fmt.Fprintf(os.Stderr, "quelord: refusing to serve %s without authentication: set a token, listen on a loopback address, or pass -insecure-no-auth\n", cfg.Listen)
+			return 1
+		}
+	}
 	srv := newHTTPServer(server.New(eng, server.Options{}))
 	serveDone := make(chan error, 1)
 	go func() {
@@ -115,6 +126,11 @@ func run(args []string) (code int) {
 		}
 		return 0
 	}
+}
+
+func isLoopback(addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	return ok && tcp.IP.IsLoopback()
 }
 
 // newHTTPServer returns the daemon's HTTP server with read, write and idle

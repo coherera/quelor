@@ -25,7 +25,7 @@ ln -s "$root/quelor" "$root/no-jq/quelor"
 run_case() {
   local name="$1" cli_exit="$2" want_exit="$3" fail_on_defer="$4" mode="$5"
   local line="$6" cli_output="$7" reset="$8" optional="$9"
-  local want_stderr="${12:-}"
+  local want_stderr="${12:-}" resource="${13:-github_api}"
   local status=0 output="$root/output" summary="$root/summary"
   : > "$root/args"
   printf 'existing summary\n' > "$summary"
@@ -35,7 +35,7 @@ run_case() {
   printf '%s' "${10}" > "$root/expected-stdout"
   printf '%s' "${11:-}" >> "$root/expected-summary"
   printf '%s' "$want_stderr" > "$root/expected-stderr"
-  printf '%s\n' admit --resource github_api --need 5 > "$root/expected-args"
+  printf '%s\n' admit --resource "$resource" --need 5 > "$root/expected-args"
   if [ "$mode" != no-jq ]; then printf '%s\n' --json >> "$root/expected-args"; fi
   if [ "$optional" = true ]; then printf '%s\n' --optional >> "$root/expected-args"; fi
   if [ "$mode" = file ] || [ "$mode" = no-jq ]; then
@@ -56,7 +56,7 @@ run_case() {
     else
       export GITHUB_STEP_SUMMARY="$summary"
     fi
-    export PATH="$root:$PATH" Q_RESOURCE=github_api Q_NEED=5 Q_OPTIONAL="$optional"
+    export PATH="$root:$PATH" Q_RESOURCE="$resource" Q_NEED=5 Q_OPTIONAL="$optional"
     export Q_FAIL="$fail_on_defer" Q_STUB_EXIT="$cli_exit" Q_STUB_OUTPUT="$cli_output"
     export Q_STUB_LINE="$line" Q_ARG_LOG="$root/args"
     if [ "$mode" = no-jq ]; then export PATH="$root/no-jq"; fi
@@ -106,6 +106,7 @@ required_summary=$'\n### Quelor: degraded\n\n- Reason: remaining 0 &lt; need 5; 
 
 run_case 'admit stays quiet' 0 0 false file "$admit_json" "$admit" "$timestamp" false "$admit_log"
 run_case 'defer' 42 0 false file "$defer_json" "$defer" "$timestamp" true "$defer_log" "$defer_summary"
+run_case 'search budget defers' 42 0 false file "${defer_json/github_api/github_search}" "$defer" "$timestamp" true "${defer_log/github_api/github_search}" "$defer_summary" "" github_search
 run_case 'defer with failure flag' 42 42 true file "$defer_json" "$defer" "$timestamp" true "$defer_log" "$defer_summary"
 run_case 'degraded with missing reset' 43 0 false file "$required_json" "$required" "" false "$required_log" "$required_summary"
 run_case 'degraded with epoch reset' 43 43 true file "$(result 0 '1970-01-01T00:00:00Z' '"remaining 0 < need 5; demand is required"')" "$required" "" false "$required_log" "$required_summary"
@@ -173,3 +174,16 @@ run_case 'non-integer remaining is unknown' 43 0 false file "$bad_remaining_json
 bad_resource_json=${unknown_json/github_api/unlisted}
 run_case 'unlisted resource is unknown' 43 0 false file "$bad_resource_json" "$degraded" "" false \
   "${unknown_log/github_api/unknown}" "$unknown_summary"
+
+# The CLI failed and its outputs cannot be written: keep the CLI's exit code, show its text, and say what was lost.
+status=0
+: > "$root/args"
+PATH="$root:$PATH" Q_RESOURCE=github_api Q_NEED=5 Q_OPTIONAL=false Q_FAIL=false Q_STUB_EXIT=9 Q_STUB_LINE='cli text' \
+  Q_STUB_OUTPUT=$'existing_cli=1\n' Q_ARG_LOG="$root/args" GITHUB_OUTPUT="$root" \
+  "$bash_path" "$script" > "$root/stdout" 2> "$root/stderr" || status=$?
+if [ "$status" != 9 ] || [ "$(cat "$root/stdout")" != 'cli text' ] || ! grep -qx 'quelor: could not publish CLI outputs' "$root/stderr"; then
+  printf 'FAIL unwritable GITHUB_OUTPUT: exit %s\n' "$status" >&2
+  cat "$root/stdout" "$root/stderr" >&2
+  exit 1
+fi
+printf 'PASS unwritable GITHUB_OUTPUT\n'

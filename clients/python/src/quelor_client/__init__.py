@@ -41,6 +41,8 @@ __all__ = [
     "Deferred",
     "Denied",
     "Degraded",
+    "Feedback",
+    "observe_response",
     "PRIORITIES",
 ]
 
@@ -353,3 +355,6 @@ class Client:
         status, why, _ = self._send("/v1/observe", body)
         if status != 204:
             raise Degraded(self._safe(f"http {status}: {why}"))
+
+
+from .ratelimit import Feedback, observe_response  # noqa: E402

@@ -66,6 +66,14 @@ func TestDecide(t *testing.T) {
 	// A huge remaining must still be ignored when the reading is unknown.
 	unknown := base
 	unknown.Remaining = 99999
+	negative := base
+	negative.Remaining = -1
+	aboveLimit := base
+	aboveLimit.Remaining = 5001
+	atLimit := base
+	atLimit.Remaining = 5000
+	noLimit := plenty
+	noLimit.Limit = 0
 
 	tests := []decideRow{
 		dr("admit", plenty, nil, 50, false, "admit", 0, 4950, true, "remaining covers need"),
@@ -76,6 +84,12 @@ func TestDecide(t *testing.T) {
 		dr("exact boundary remaining==need admits", exact, nil, 50, false, "admit", 0, 50, true, "remaining covers need"),
 		dr("optional boundary still admits", exact, nil, 50, true, "admit", 0, 50, true, "remaining covers need"),
 		dr("wrapped empty token", unknown, fmt.Errorf("wrap: %w", ErrMissingToken), 50, false, "degraded", 43, 0, false, "missing token", "not treated as available"),
+		dr("zero need", plenty, nil, 0, true, "degraded", 43, 0, false, "need 0 is not positive", "not treated as available"),
+		dr("negative need", plenty, nil, -5, false, "degraded", 43, 0, false, "need -5 is not positive", "not treated as available"),
+		dr("negative remaining", negative, nil, 50, true, "degraded", 43, 0, false, "remaining -1 is negative", "not treated as available"),
+		dr("remaining above limit", aboveLimit, nil, 50, false, "degraded", 43, 0, false, "remaining 5001 is above the limit 5000", "not treated as available"),
+		dr("remaining at the limit admits", atLimit, nil, 50, false, "admit", 0, 5000, true, "remaining covers need"),
+		dr("missing limit", noLimit, nil, 50, false, "degraded", 43, 0, false, "remaining 4950 is above the limit 0", "not treated as available"),
 	}
 
 	for _, tt := range tests {
@@ -126,6 +140,19 @@ func TestDecide(t *testing.T) {
 		}
 	})
 
+	t.Run("a partial second rounds up", func(t *testing.T) {
+		for wait, want := range map[time.Duration]string{
+			500 * time.Millisecond:  "(1 seconds until reset)",
+			time.Second:             "(1 seconds until reset)",
+			1001 * time.Millisecond: "(2 seconds until reset)",
+		} {
+			setNow(t, reset.Add(-wait))
+			if got := Decide(short, nil, 50, true); !strings.Contains(got.Reason, want) {
+				t.Fatalf("reset in %s: reason %q, want %q", wait, got.Reason, want)
+			}
+		}
+	})
+
 	const example = "admit github_api need=50 remaining=4950 reset=2026-10-31T15:00:00Z"
 	if got := Decide(plenty, nil, 50, false).Line(); got != example {
 		t.Fatalf("example line %q", got)
@@ -134,7 +161,7 @@ func TestDecide(t *testing.T) {
 
 func TestWriteGitHubOutput(t *testing.T) {
 	reset := time.Date(2026, 10, 31, 15, 0, 0, 0, time.UTC)
-	admitRes := Decide(Reading{Resource: "github_api", Remaining: 4950, Reset: reset}, nil, 50, false)
+	admitRes := Decide(Reading{Resource: "github_api", Limit: 5000, Remaining: 4950, Reset: reset}, nil, 50, false)
 	zero := Decide(Reading{Resource: "github_api", Remaining: 0, Reset: reset}, nil, 1, false)
 	unknown := Decide(Reading{Resource: "github_api", Remaining: 99999, Reset: reset}, ErrMissingToken, 50, false)
 
@@ -332,6 +359,65 @@ func TestClientReadErrors(t *testing.T) {
 				}
 				if tt.wantReason != "" && !strings.Contains(result.Reason, tt.wantReason) {
 					t.Fatalf("degraded reason %q missing %q", result.Reason, tt.wantReason)
+				}
+			})
+		}
+	})
+
+	t.Run("secondary rate limit", func(t *testing.T) {
+		setNow(t, time.Date(2015, 10, 21, 7, 27, 0, 0, time.UTC))
+		// The message GitHub documents for a secondary rate limit.
+		const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`
+		const forbidden = `{"message":"Resource not accessible by integration"}`
+		tests := []struct {
+			name      string
+			status    int
+			header    string
+			body      string
+			secondary bool
+			wait      int64
+		}{
+			{"403 with seconds and message", http.StatusForbidden, "60", secondary, true, 60},
+			{"429 with seconds and message", http.StatusTooManyRequests, "60", secondary, true, 60},
+			{"429 with HTTP date", http.StatusTooManyRequests, "Wed, 21 Oct 2015 07:28:00 GMT", "", true, 60},
+			{"429 with past HTTP date", http.StatusTooManyRequests, "Wed, 21 Oct 2015 07:00:00 GMT", "", true, 0},
+			{"403 with message only", http.StatusForbidden, "", secondary, true, 0},
+			{"429 with malformed header", http.StatusTooManyRequests, "soon", secondary, true, 0},
+			{"403 for another reason", http.StatusForbidden, "", forbidden, false, 0},
+			{"503 with seconds", http.StatusServiceUnavailable, "60", "", false, 0},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if tt.header != "" {
+						w.Header().Set("Retry-After", tt.header)
+					}
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(tt.body))
+				}))
+				t.Cleanup(srv.Close)
+				c := &Client{BaseURL: srv.URL, Token: token, HTTP: srv.Client()}
+				reading, err := c.Read(context.Background(), "github_api")
+
+				optional := Decide(reading, err, 50, true)
+				verdict, exit := verdictDegraded, exitDegraded
+				if tt.secondary {
+					verdict, exit = verdictDefer, exitDefer
+				}
+				if optional.Verdict != verdict || optional.Exit != exit {
+					t.Fatalf("optional: %s/%d, want %s/%d (%s)", optional.Verdict, optional.Exit, verdict, exit, optional.Reason)
+				}
+				required := Decide(reading, err, 50, false)
+				if required.Verdict != verdictDegraded || required.Exit != exitDegraded {
+					t.Fatalf("required: %s/%d (%s)", required.Verdict, required.Exit, required.Reason)
+				}
+				for _, got := range []Result{optional, required} {
+					if strings.HasPrefix(got.Reason, "secondary_rate_limit: ") != tt.secondary {
+						t.Fatalf("reason %q, want secondary %v", got.Reason, tt.secondary)
+					}
+					if got.RetryAfterSeconds != tt.wait || got.known {
+						t.Fatalf("retry after %d known %v, want %d false", got.RetryAfterSeconds, got.known, tt.wait)
+					}
 				}
 			})
 		}

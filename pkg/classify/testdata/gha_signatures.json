@@ -417,5 +417,73 @@
   "log": "pull rate limit telemetry refreshed for registry client",
   "want_class": "unknown",
   "want_rule": ""
+ },
+ {
+  "name": "go test failure quoting a refused connection",
+  "log": "    client_test.go:41: got error \"dial tcp 127.0.0.1:1: connect: connection refused\", want nil\n--- FAIL: TestDial (0.00s)\nFAIL",
+  "want_class": "real-defect",
+  "want_rule": "gha-real-defect"
+ },
+ {
+  "name": "jest failure quoting fetch failed",
+  "log": "    expect(run).toThrow(\"fetch failed\")\n\nTests:       1 failed, 3 passed, 4 total",
+  "want_class": "real-defect",
+  "want_rule": "gha-build-defect"
+ },
+ {
+  "name": "python assertion naming TimeoutError",
+  "log": "Traceback (most recent call last):\n  File \"test_client.py\", line 12, in test_timeout\nAssertionError: expected TimeoutError not raised",
+  "want_class": "real-defect",
+  "want_rule": "gha-real-defect"
+ },
+ {
+  "name": "debug Retry-After line before a go test failure",
+  "log": "debug: Retry-After: 2 (retry succeeded)\n--- FAIL: TestSum (0.00s)",
+  "want_class": "real-defect",
+  "want_rule": "gha-real-defect"
+ },
+ {
+  "name": "echoed step script naming a timeout",
+  "log": "##[group]Run ./scripts/check.sh\n\u001b[36;1m# retry once if the store answers ETIMEDOUT\u001b[0m\n\u001b[36;1m./scripts/check.sh\u001b[0m\n##[endgroup]\nTraceback (most recent call last):\n  File \"check.py\", line 12, in <module>\nAssertionError: 3 != 4\n##[error]Process completed with exit code 1.",
+  "want_class": "real-defect",
+  "want_rule": "gha-real-defect"
+ },
+ {
+  "name": "passing test named after a rate limit",
+  "log": "\u2713 src/client.test.js > retries on HTTP 429 rate-limit\n\u2717 src/config.test.js > parses defaults\nAssertionError: expected undefined to be 'fallback'\nTest Files  1 failed | 41 passed (42)",
+  "want_class": "real-defect",
+  "want_rule": "gha-real-defect"
+ },
+ {
+  "name": "fixture line quoting a stub's error",
+  "log": "ok [unreachable upstream -> unknown] 127.0.0.1:50849=unreachable(HTTP 000)\nTraceback (most recent call last):\n  File \"report.py\", line 88, in summarize\nKeyError: 'total'",
+  "exit_code": 2,
+  "want_class": "real-defect",
+  "want_rule": "gha-real-defect"
+ },
+ {
+  "name": "python traceback of a real outage",
+  "log": "Traceback (most recent call last):\n  File \"sync.py\", line 9, in <module>\nrequests.exceptions.ConnectionError: HTTPSConnectionPool(host='example.com', port=443): Read timed out.",
+  "want_class": "dependency-unavailable",
+  "want_rule": "gha-timeout"
+ },
+ {
+  "name": "node outage reported as a TypeError",
+  "log": "TypeError: fetch failed",
+  "want_class": "dependency-unavailable",
+  "want_rule": "gha-timeout"
+ },
+ {
+  "name": "jest summary with no failures",
+  "log": "connect ECONNREFUSED 127.0.0.1:5432\nTests:       0 failed, 4 passed, 4 total",
+  "want_class": "dependency-unavailable",
+  "want_rule": "gha-dependency"
+ },
+ {
+  "name": "http status outranks a quoted test failure",
+  "log": "--- FAIL: TestSum (0.00s)",
+  "http_status": 429,
+  "want_class": "resource-exhausted",
+  "want_rule": "gha-rate-limit"
  }
 ]

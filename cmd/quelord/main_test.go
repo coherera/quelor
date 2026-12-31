@@ -299,7 +299,7 @@ func TestRunListenAndShutdown(t *testing.T) {
 	if strings.TrimSpace(outBuf.String()) != listenLine {
 		t.Fatalf("stdout %q", outBuf.String())
 	}
-	if errBuf.Len() != 0 {
+	if errBuf.String() != noAuthWarning {
 		t.Fatalf("stderr %q", errBuf.String())
 	}
 	if _, err := client.Get("http://" + addr + "/healthz"); err == nil {
@@ -311,6 +311,61 @@ func TestRunListenAndShutdown(t *testing.T) {
 	}
 	if st.IsDir() {
 		t.Fatal("trace path is a directory")
+	}
+}
+
+const noAuthWarning = "quelord: authentication is disabled (no tokens configured)\n"
+
+func TestRunAuthentication(t *testing.T) {
+	const (
+		loopback = "listen: 127.0.0.1:0\n"
+		public   = "listen: 0.0.0.0:0\n"
+	)
+	t.Setenv("QUELORD_TEST_TOKEN", "from-env")
+	t.Setenv("QUELORD_TEST_EMPTY", "")
+	tests := []struct {
+		name   string
+		config string
+		args   []string
+		starts bool
+		warns  bool
+	}{
+		{name: "loopback without a token warns", config: loopback, starts: true, warns: true},
+		{name: "loopback with a token", config: loopback + "shared_token: secret\n", starts: true},
+		{name: "public without a token is refused", config: public, warns: true},
+		{name: "every interface without a token is refused", config: "listen: \":0\"\n", warns: true},
+		{name: "public with an empty token variable is refused", config: public + "shared_token_env: QUELORD_TEST_EMPTY\n", warns: true},
+		{name: "public with a shared token", config: public + "shared_token: secret\n", starts: true},
+		{name: "public with a token variable", config: public + "shared_token_env: QUELORD_TEST_TOKEN\n", starts: true},
+		{name: "public with holder tokens", config: public + "holder_tokens:\n  ci: secret\n", starts: true},
+		{name: "public with the flag", config: public, args: []string{"-insecure-no-auth"}, starts: true, warns: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "quelord.yaml")
+			if err := os.WriteFile(path, []byte(tt.config), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// Shut down as soon as the daemon serves, so a start returns 0.
+			orig := notifyContext
+			t.Cleanup(func() { notifyContext = orig })
+			notifyContext = func(parent context.Context, _ ...os.Signal) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(parent)
+				cancel()
+				return ctx, cancel
+			}
+
+			code, stdout, stderr := runWithOutput(t, append(tt.args, "-config", path))
+			if got := strings.HasPrefix(stdout, "quelord listening on "); got != tt.starts || (code == 0) != tt.starts {
+				t.Fatalf("exit %d stdout %q stderr %q, want start %v", code, stdout, stderr, tt.starts)
+			}
+			if got := strings.HasPrefix(stderr, noAuthWarning); got != tt.warns {
+				t.Fatalf("stderr %q, want warning %v", stderr, tt.warns)
+			}
+			if got := strings.Contains(stderr, "-insecure-no-auth"); got == tt.starts {
+				t.Fatalf("stderr %q, want refusal %v", stderr, !tt.starts)
+			}
+		})
 	}
 }
 

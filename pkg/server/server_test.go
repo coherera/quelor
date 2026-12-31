@@ -45,13 +45,19 @@ func TestRoutingAndBadJSON(t *testing.T) {
 		{http.MethodPost, "/v1/lease/acquire", "", 400},
 		{http.MethodPost, "/v1/lease/acquire", "{", 400},
 		{http.MethodPost, "/v1/lease/acquire", "[]", 400},
+		{http.MethodPost, "/v1/lease/acquire", "{} garbage", 400},
 		{http.MethodGet, "/v1/lease/acquire", "", 405},
 		{http.MethodPut, "/v1/lease/acquire", "", 405},
 		{http.MethodPost, "/v1/lease/renew", "", 400},
+		{http.MethodPost, "/v1/lease/renew", "{} garbage", 400},
 		{http.MethodGet, "/v1/lease/renew", "", 405},
 		{http.MethodPost, "/v1/lease/settle", "not-json", 400},
+		{http.MethodPost, "/v1/lease/settle", "{} garbage", 400},
 		{http.MethodDelete, "/v1/lease/settle", "", 405},
 		{http.MethodPost, "/v1/observe", "", 400},
+		{http.MethodPost, "/v1/observe", `{"resource":"a","http_status":200} garbage`, 400},
+		{http.MethodPost, "/v1/observe", `{"resource":"a","http_status":200}{}`, 400},
+		{http.MethodPost, "/v1/observe", `{"resource":"a","http_status":200}` + " \n", 204},
 		{http.MethodGet, "/v1/observe", "", 405},
 		{http.MethodGet, "/missing", "", 404},
 	}
@@ -482,9 +488,10 @@ func TestDeferWhileCapacityHeld(t *testing.T) {
 func TestAuthUnauthenticated(t *testing.T) {
 	h := handlerFor(t, server.Config{
 		Decider:     server.DeciderConfig{Mode: "reference"},
+		Resources:   mustManifests(t, manifestSlots4),
 		SharedToken: "secret",
 	})
-	body := acquireBody(quelor.Envelope{UnitID: "u", TenantID: "ten", HolderID: "h", Demands: map[string]int64{}})
+	body := acquireBody(quelor.Envelope{UnitID: "u", TenantID: "ten", HolderID: "h", Demands: map[string]int64{"slots": 1}})
 	tests := []struct {
 		name  string
 		token string
