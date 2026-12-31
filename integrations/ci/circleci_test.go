@@ -75,14 +75,13 @@ esac
 `
 
 type orbJob struct {
-	t             *testing.T
-	root          string
-	env           []string
-	failed        bool
-	halted        bool
-	out           strings.Builder
-	background    []*exec.Cmd
-	backgroundOut []string
+	t          *testing.T
+	root       string
+	env        []string
+	failed     bool
+	halted     bool
+	out        strings.Builder
+	background []*exec.Cmd
 }
 
 func newOrbJob(t *testing.T, line, exit string) *orbJob {
