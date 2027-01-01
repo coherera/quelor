@@ -114,3 +114,5 @@ outcome. The file is opened append-only with mode 0600. `quelor replay` reads it
 
 Four independent version lines: lease API, envelope schema, trace schema (`trace.v1`),
 and Decider interface (`APIVersion = "1"`). The binary version is in `pkg/version`.
+
+This line is a test of the CI tiers.
