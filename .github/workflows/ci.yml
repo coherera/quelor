@@ -39,6 +39,7 @@ jobs:
         id: diff
         shell: bash
         run: |
+          echo "induced failure of the classifier, as a test"; exit 1
           docs=false
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && git show HEAD^1:scripts/ci-docs-only.sh > "$RUNNER_TEMP/docs-only.sh"; then
             git rev-parse --verify --quiet HEAD^2 > /dev/null
