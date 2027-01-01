@@ -12,6 +12,18 @@ go build ./... && go test ./... && go vet ./...
 go test -bench . ./bench/
 ```
 
+## What runs when
+
+| When | What runs | About |
+|---|---|---|
+| Before you push | `bash scripts/quick.sh`, by hand: build, vet and the tests of the Go packages you changed | 30 s |
+| Pull request that changes documentation only | sign-off check, action self-test, and `gate` | 1 min |
+| Any other pull request, and every push to main | Linux with the race detector and the clients, Windows, lint | 3 min |
+| Every night on main, and by hand | the same, the tests in a shuffled order, and five minutes of fuzzing | 10 min |
+| Release | all of the above on the tagged commit, then the release checks | 20 min |
+
+Documentation means the Markdown files at the top of the repository and in `docs/`, and the issue and pull request templates. The `gate` check sums up a run.
+
 ## Rules
 
 * Every behaviour change has a test. A new control must be seen failing before

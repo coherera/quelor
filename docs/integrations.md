@@ -24,22 +24,23 @@ never treated as admit.
 | Where the work runs | How | Status |
 |---|---|---|
 | GitHub Actions, rate limits | [`coherera/quelor@v0`](../action.yml) (`admit`) | shipped |
-| GitHub Actions, shared slots and budgets | `quelor lease` in a step: [example](../examples/workflows/runner-slot-lease.yml) | on `main`, not yet in a release; Action inputs #100 |
+| GitHub Actions, shared slots and budgets | `quelor lease` in a step: [example](../examples/workflows/runner-slot-lease.yml) | shipped in v0.3.0; Action inputs #100 |
 | MCP tool calls (any agent client) | [`quelor mcp`](mcp.md) | shipped |
-| Any shell or CI system | [`quelor lease`](../README.md#run-the-daemon), [`examples/ci/quelor-run.sh`](../examples/ci/quelor-run.sh) | on `main`, not yet in a release |
-| GitLab CI | recipe below; component #101 | recipe here, **open** |
+| Any shell or CI system | [`quelor lease`](../README.md#run-the-daemon), [`examples/ci/quelor-run.sh`](../examples/ci/quelor-run.sh) | shipped in v0.3.0 |
+| GitLab CI | [template and guide](../integrations/gitlab/README.md) (#101) | on `main`, not yet in a release |
 | Buildkite | recipe below; plugin #102 | recipe here, **open** |
-| CircleCI | orb #103 | **open** |
+| CircleCI | [orb source and guide](../integrations/circleci/README.md) (#103) | in the repository, not yet in the orb registry |
 | Jenkins | recipe below; shared library #104 | recipe here, **open** |
-| Woodpecker, Forgejo Actions | #105 | **open** |
+| Woodpecker, Forgejo Actions | [Woodpecker](../integrations/woodpecker/README.md), [Forgejo](../integrations/forgejo/README.md) (#105) | on `main`, not yet in a release |
 | Kubernetes Jobs | init-container lease #112 | **open** |
-| Python agent code | [`clients/python`](../clients/python) | on `main`, not yet in a release |
-| TypeScript agent code | #106 | **open** |
+| Python agent code | [`clients/python`](../clients/python) | shipped in v0.3.0 |
+| TypeScript agent code | [`clients/typescript`](../clients/typescript) | on `main`, not yet in a release |
 | LiteLLM | #107 | **open** |
-| LangGraph, OpenAI Agents SDK, Claude Agent SDK | examples #108, #109, #110 | **open** |
-| Provider 429 feedback | `observe()`; header helper #111 | **open** |
+| Claude Agent SDK | [example](../examples/agents/claude-agent-sdk) | on `main`, not yet in a release |
+| LangGraph, OpenAI Agents SDK | examples #108, #109 | **open** |
+| Provider 429 feedback | `observe()`; from response headers: [`observe_response`](../clients/python/README.md#report-provider-rate-limits) (Python) | `observe()` shipped in v0.3.0; the helper is on `main`, not yet in a release |
 | Model-provider quota as a live reading | #93 | **open** |
-| Machine load as a resource | #94 | **open** |
+| Machine load as a resource | `quelor admit --resource host_load` ([README](../README.md)) | on `main`, not yet in a release |
 
 Open items are labelled [`integration`](https://github.com/coherera/quelor/labels/integration).
 Comment on one to claim it. [Adding an adapter](adding-an-adapter.md) explains the shape every
@@ -64,7 +65,7 @@ variables.
 ```yaml
 heavy-tests:
   script:
-    - go install github.com/coherera/quelor/cmd/quelor@main   # pin a release once lease ships
+    - go install github.com/coherera/quelor/cmd/quelor@da93052036340b0842c27a47631f2c2fcae569f5   # pin a release once lease ships
     - ./examples/ci/quelor-run.sh --unit "$CI_PROJECT_PATH/$CI_JOB_ID"
         --demand runner_slots=1 --wait 10m -- make heavy-test
 ```
@@ -82,11 +83,17 @@ steps:
 ```groovy
 stage('Heavy tests') {
   steps {
-    sh './examples/ci/quelor-run.sh --unit "$JOB_NAME/$BUILD_NUMBER" --demand runner_slots=1 --wait 10m -- make heavy-test'
+    sh './examples/ci/quelor-run.sh --unit "$JOB_NAME/$BUILD_NUMBER/heavy-tests" --demand runner_slots=1 --wait 10m -- make heavy-test'
   }
 }
 ```
 
 Use `--priority maintenance` for bot-driven builds so a person's build gets the next free
-slot first, and a stable `--unit` per job so a retried step replays its lease instead of
-taking a second one.
+slot first.
+
+`--unit` must be different for every job that can run at the same time. A second acquire
+with the same holder and unit is read as a repeat of the first: it gets the same lease and
+takes no new slot, so two jobs would run on one. This helps a retried step, and hurts
+matrix jobs, parallel stages and re-runs. Use the CI system's own id for one job run, such
+as `$CI_JOB_ID` in GitLab or `$BUILDKITE_JOB_ID` in Buildkite. If it has none, add the
+matrix or stage name to the unit.

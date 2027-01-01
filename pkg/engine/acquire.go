@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -34,6 +35,8 @@ func (e *Engine) AcquireLease(ctx context.Context, req quelor.AcquireRequest) (q
 	start := e.now()
 	ctx, span := e.tracer.Start(ctx, "quelor.acquire")
 	defer span.End()
+	var traces traceQueue
+	defer e.flushTraces(&traces)
 	env := req.Envelope
 	env.Demands = settleCloneI64(req.Envelope.Demands)
 	span.SetAttributes(
@@ -54,7 +57,7 @@ func (e *Engine) AcquireLease(ctx context.Context, req quelor.AcquireRequest) (q
 			o.traceID = traceID
 		}
 		e.countVerdict(o.verdict.Kind)
-		e.writeAcquireTrace(env, o)
+		e.queueAcquireTrace(&traces, env, o)
 		span.SetAttributes(attribute.String("quelor.verdict", string(o.verdict.Kind)))
 		return quelor.AcquireResult{Verdict: o.verdict, Lease: o.lease, DecisionRef: o.dref}, nil
 	}
@@ -70,6 +73,9 @@ func (e *Engine) AcquireLease(ctx context.Context, req quelor.AcquireRequest) (q
 	}
 	if env.UnitID == "" {
 		return refuse(quelor.Deny, "invalid-envelope:unit_id")
+	}
+	if len(env.Demands) == 0 {
+		return refuse(quelor.Deny, "invalid-envelope:demands")
 	}
 	for _, id := range settleSortedKeys(env.Demands) {
 		if env.Demands[id] <= 0 {
@@ -352,19 +358,24 @@ func (e *Engine) acquireQuotaReason(env quelor.Envelope) string {
 		return "holder-quota-exceeded"
 	}
 	for _, id := range settlePositiveKeys(env.Demands) {
-		limit, ok := q.MaxUnits[id]
-		if !ok || limit <= 0 {
-			continue
-		}
 		var used int64
 		if h != nil && h.units != nil {
 			used = h.units[id]
 		}
-		if used+env.Demands[id] > limit {
+		if overUnits(used, env.Demands[id], q.MaxUnits[id]) {
 			return "holder-quota-exceeded"
 		}
 	}
 	return ""
+}
+
+// overUnits reports whether used+n passes limit. A limit of 0 or less means
+// unlimited, but the total must still fit in an int64.
+func overUnits(used, n, limit int64) bool {
+	if limit <= 0 {
+		limit = math.MaxInt64
+	}
+	return n > limit-used
 }
 
 // deferOrDeny builds a DEFER (with a wake token waiter) or any other kind.
@@ -469,8 +480,10 @@ func (e *Engine) clearTicketsLocked(unit string) {
 	}
 }
 
-func (e *Engine) writeAcquireTrace(env quelor.Envelope, o acquireOut) {
+func (e *Engine) queueAcquireTrace(q *traceQueue, env quelor.Envelope, o acquireOut) {
 	v := o.verdict
+	// The stored lease keeps env, so the record needs its own map.
+	env.Demands = settleCloneI64(env.Demands)
 	var leaseID, holder, tenant string
 	var declared map[string]int64
 	holder, tenant = env.HolderID, env.TenantID
@@ -483,11 +496,10 @@ func (e *Engine) writeAcquireTrace(env quelor.Envelope, o acquireOut) {
 	if o.resp.Status != "" {
 		mode = settleTraceMode(o.resp.Mode)
 	}
-	e.writeTrace(trace.Record{
+	e.queueTrace(q, trace.Record{
 		Op:            trace.OpAcquire,
 		DecisionRef:   o.dref,
 		TraceID:       o.traceID,
-		EnvelopeHash:  trace.HashEnvelope(env),
 		Envelope:      &env,
 		HolderID:      holder,
 		TenantID:      tenant,

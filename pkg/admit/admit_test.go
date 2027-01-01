@@ -66,6 +66,14 @@ func TestDecide(t *testing.T) {
 	// A huge remaining must still be ignored when the reading is unknown.
 	unknown := base
 	unknown.Remaining = 99999
+	negative := base
+	negative.Remaining = -1
+	aboveLimit := base
+	aboveLimit.Remaining = 5001
+	atLimit := base
+	atLimit.Remaining = 5000
+	noLimit := plenty
+	noLimit.Limit = 0
 
 	tests := []decideRow{
 		dr("admit", plenty, nil, 50, false, "admit", 0, 4950, true, "remaining covers need"),
@@ -76,6 +84,12 @@ func TestDecide(t *testing.T) {
 		dr("exact boundary remaining==need admits", exact, nil, 50, false, "admit", 0, 50, true, "remaining covers need"),
 		dr("optional boundary still admits", exact, nil, 50, true, "admit", 0, 50, true, "remaining covers need"),
 		dr("wrapped empty token", unknown, fmt.Errorf("wrap: %w", ErrMissingToken), 50, false, "degraded", 43, 0, false, "missing token", "not treated as available"),
+		dr("zero need", plenty, nil, 0, true, "degraded", 43, 0, false, "need 0 is not positive", "not treated as available"),
+		dr("negative need", plenty, nil, -5, false, "degraded", 43, 0, false, "need -5 is not positive", "not treated as available"),
+		dr("negative remaining", negative, nil, 50, true, "degraded", 43, 0, false, "remaining -1 is negative", "not treated as available"),
+		dr("remaining above limit", aboveLimit, nil, 50, false, "degraded", 43, 0, false, "remaining 5001 is above the limit 5000", "not treated as available"),
+		dr("remaining at the limit admits", atLimit, nil, 50, false, "admit", 0, 5000, true, "remaining covers need"),
+		dr("missing limit", noLimit, nil, 50, false, "degraded", 43, 0, false, "remaining 4950 is above the limit 0", "not treated as available"),
 	}
 
 	for _, tt := range tests {
@@ -126,6 +140,19 @@ func TestDecide(t *testing.T) {
 		}
 	})
 
+	t.Run("a partial second rounds up", func(t *testing.T) {
+		for wait, want := range map[time.Duration]string{
+			500 * time.Millisecond:  "(1 seconds until reset)",
+			time.Second:             "(1 seconds until reset)",
+			1001 * time.Millisecond: "(2 seconds until reset)",
+		} {
+			setNow(t, reset.Add(-wait))
+			if got := Decide(short, nil, 50, true); !strings.Contains(got.Reason, want) {
+				t.Fatalf("reset in %s: reason %q, want %q", wait, got.Reason, want)
+			}
+		}
+	})
+
 	const example = "admit github_api need=50 remaining=4950 reset=2026-10-31T15:00:00Z"
 	if got := Decide(plenty, nil, 50, false).Line(); got != example {
 		t.Fatalf("example line %q", got)
@@ -134,7 +161,7 @@ func TestDecide(t *testing.T) {
 
 func TestWriteGitHubOutput(t *testing.T) {
 	reset := time.Date(2026, 10, 31, 15, 0, 0, 0, time.UTC)
-	admitRes := Decide(Reading{Resource: "github_api", Remaining: 4950, Reset: reset}, nil, 50, false)
+	admitRes := Decide(Reading{Resource: "github_api", Limit: 5000, Remaining: 4950, Reset: reset}, nil, 50, false)
 	zero := Decide(Reading{Resource: "github_api", Remaining: 0, Reset: reset}, nil, 1, false)
 	unknown := Decide(Reading{Resource: "github_api", Remaining: 99999, Reset: reset}, ErrMissingToken, 50, false)
 

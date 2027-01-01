@@ -1,4 +1,5 @@
-// Package admit gates a unit of work on a live GitHub rate-limit reading.
+// Package admit gates a unit of work on a live reading: a GitHub rate limit or
+// this machine's load.
 // There is no daemon and no local capacity cache: an unknown reading is never
 // treated as available.
 package admit
@@ -243,19 +244,38 @@ func parseRetryAfter(v string) time.Duration {
 	return 0
 }
 
+// secondsUntil rounds up, so a reset that is still ahead is never reported as 0.
 func secondsUntil(reset time.Time) int64 {
 	d := reset.Sub(now())
 	if d <= 0 {
 		return 0
 	}
-	return int64(d / time.Second)
+	secs := int64(d / time.Second)
+	if d%time.Second > 0 {
+		secs++
+	}
+	return secs
+}
+
+// invalidInput says why need or r cannot be real, or returns "" when they can.
+func invalidInput(r Reading, need int64) string {
+	switch {
+	case need <= 0:
+		return fmt.Sprintf("need %d is not positive", need)
+	case r.Remaining < 0:
+		return fmt.Sprintf("remaining %d is negative", r.Remaining)
+	case r.Remaining > r.Limit:
+		return fmt.Sprintf("remaining %d is above the limit %d", r.Remaining, r.Limit)
+	}
+	return ""
 }
 
 // Decide turns a rate-limit reading into an admission result.
 // A non-nil err, including ErrMissingToken, is an unknown reading: Remaining
-// on r is ignored and is never treated as available capacity. A secondary rate
-// limit is the one read failure an optional demand defers on, because it says
-// GitHub is reachable and refusing for now.
+// on r is ignored and is never treated as available capacity. The same goes for
+// a need or a reading that cannot be real, such as a negative Remaining. A
+// secondary rate limit is the one read failure an optional demand defers on,
+// because it says GitHub is reachable and refusing for now.
 func Decide(r Reading, err error, need int64, optional bool) Result {
 	res := Result{Resource: r.Resource, Need: need}
 	if err != nil {
@@ -272,8 +292,18 @@ func Decide(r Reading, err error, need int64, optional bool) Result {
 		} else if errors.Is(err, ErrMissingToken) {
 			res.Reason = "missing token: reading is unknown and is not treated as available"
 		} else {
-			res.Reason = fmt.Sprintf("rate-limit read failed: %s; reading is unknown and is not treated as available", err.Error())
+			what := "rate-limit"
+			if r.Resource == ResourceHostLoad {
+				what = "host load"
+			}
+			res.Reason = fmt.Sprintf("%s read failed: %s; reading is unknown and is not treated as available", what, err.Error())
 		}
+		return res
+	}
+	if why := invalidInput(r, need); why != "" {
+		res.Verdict = verdictDegraded
+		res.Exit = exitDegraded
+		res.Reason = fmt.Sprintf("invalid input: %s; reading is unknown and is not treated as available", why)
 		return res
 	}
 	res.Remaining = r.Remaining
@@ -286,10 +316,12 @@ func Decide(r Reading, err error, need int64, optional bool) Result {
 		return res
 	}
 	if optional {
-		secs := secondsUntil(r.Reset)
 		res.Verdict = verdictDefer
 		res.Exit = exitDefer
-		res.Reason = fmt.Sprintf("remaining %d < need %d; reset %s (%d seconds until reset)", r.Remaining, need, r.Reset.UTC().Format(time.RFC3339), secs)
+		res.Reason = fmt.Sprintf("remaining %d < need %d", r.Remaining, need)
+		if !r.Reset.IsZero() {
+			res.Reason += fmt.Sprintf("; reset %s (%d seconds until reset)", r.Reset.UTC().Format(time.RFC3339), secondsUntil(r.Reset))
+		}
 		return res
 	}
 	res.Verdict = verdictDegraded

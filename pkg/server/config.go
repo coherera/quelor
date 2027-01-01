@@ -179,6 +179,13 @@ func (c Config) sharedToken() string {
 	return c.SharedToken
 }
 
+// AuthEnabled reports whether callers must present a token. It is false when
+// neither a shared token (from the file or its environment variable) nor holder
+// tokens are set, and the lease API is then open to anyone who can reach it.
+func (c Config) AuthEnabled() bool {
+	return c.sharedToken() != "" || len(c.HolderTokens) > 0
+}
+
 func (c Config) buildDecider() (decider.Decider, error) {
 	mode := c.Decider.Mode
 	if mode == "" {

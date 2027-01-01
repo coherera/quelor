@@ -1,0 +1,22 @@
+description: >
+  Hold one runner slot while the tests run. Set QUELOR_URL (and QUELOR_TOKEN if
+  needed) in the project settings or a context.
+usage:
+  version: 2.1
+  orbs:
+    quelor: coherera/quelor@1.0.0
+  jobs:
+    test:
+      docker:
+        - image: cimg/go:1.26
+      steps:
+        - checkout
+        - run: go install github.com/coherera/quelor/cmd/quelor@v0.3.0
+        - quelor/lease:
+            demand: runner_slots=1
+        - run: go test ./...
+        - quelor/settle
+  workflows:
+    test:
+      jobs:
+        - test

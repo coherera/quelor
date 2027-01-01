@@ -1,0 +1,12 @@
+description: >
+  Settle the lease from quelor/lease. This must be the last step of the job. It
+  reports success only when every earlier step succeeded.
+steps:
+  - run:
+      name: Quelor mark success
+      when: on_success
+      command: << include(scripts/mark.sh) >>
+  - run:
+      name: Quelor settle
+      when: always
+      command: << include(scripts/settle.sh) >>

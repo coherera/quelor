@@ -1,0 +1,7 @@
+version: 2.1
+description: >
+  Ask a Quelor daemon for a lease before a CircleCI job does heavy work, keep
+  the lease renewed, and settle it with the job outcome.
+display:
+  home_url: https://github.com/coherera/quelor
+  source_url: https://github.com/coherera/quelor/tree/main/integrations/circleci
