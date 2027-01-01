@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,22 +20,24 @@ import (
 
 // Config is the quelord YAML document. Unknown fields are rejected.
 type Config struct {
-	Listen         string                  `yaml:"listen"`
-	Resources      []resource.Manifest     `yaml:"resources"`
-	ResourceFiles  []string                `yaml:"resource_files"`
-	Decider        DeciderConfig           `yaml:"decider"`
-	Shadows        []ShadowConfig          `yaml:"shadows"`
-	TracePath      string                  `yaml:"trace_path"`
-	SharedToken    string                  `yaml:"shared_token"`
-	SharedTokenEnv string                  `yaml:"shared_token_env"`
-	HolderTokens   map[string]string       `yaml:"holder_tokens"`
-	DefaultQuota   engine.Quota            `yaml:"default_quota"`
-	HolderQuotas   map[string]engine.Quota `yaml:"holder_quotas"`
-	LeaseTTL       string                  `yaml:"lease_ttl"`
-	TicketTTL      string                  `yaml:"ticket_ttl"`
-	AgingStep      string                  `yaml:"aging_step"`
-	DeciderTimeout string                  `yaml:"decider_timeout"`
-	Cell           string                  `yaml:"cell"`
+	Listen           string                  `yaml:"listen"`
+	Resources        []resource.Manifest     `yaml:"resources"`
+	ResourceFiles    []string                `yaml:"resource_files"`
+	Decider          DeciderConfig           `yaml:"decider"`
+	Shadows          []ShadowConfig          `yaml:"shadows"`
+	TracePath        string                  `yaml:"trace_path"`
+	SharedToken      string                  `yaml:"shared_token"`
+	SharedTokenEnv   string                  `yaml:"shared_token_env"`
+	HolderTokens     map[string]string       `yaml:"holder_tokens"`
+	HolderTokensFile string                  `yaml:"holder_tokens_file"`
+	HolderTokensEnv  string                  `yaml:"holder_tokens_env"`
+	DefaultQuota     engine.Quota            `yaml:"default_quota"`
+	HolderQuotas     map[string]engine.Quota `yaml:"holder_quotas"`
+	LeaseTTL         string                  `yaml:"lease_ttl"`
+	TicketTTL        string                  `yaml:"ticket_ttl"`
+	AgingStep        string                  `yaml:"aging_step"`
+	DeciderTimeout   string                  `yaml:"decider_timeout"`
+	Cell             string                  `yaml:"cell"`
 }
 
 // DeciderConfig selects the primary decider.
@@ -91,6 +94,10 @@ func (c Config) Build() (*engine.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	holderTokens, err := c.holderTokens()
+	if err != nil {
+		return nil, err
+	}
 	dec, err := c.buildDecider()
 	if err != nil {
 		return nil, err
@@ -117,7 +124,7 @@ func (c Config) Build() (*engine.Engine, error) {
 		AgingStep:      durs.aging,
 		DeciderTimeout: durs.decider,
 		SharedToken:    c.sharedToken(),
-		HolderTokens:   c.HolderTokens,
+		HolderTokens:   holderTokens,
 		DefaultQuota:   c.DefaultQuota,
 		HolderQuotas:   c.HolderQuotas,
 		Cell:           c.Cell,
@@ -179,11 +186,90 @@ func (c Config) sharedToken() string {
 	return c.SharedToken
 }
 
+// holderTokens merges per-holder tokens from the holder_tokens map, then
+// holder_tokens_file, then holder_tokens_env. A configured source that cannot
+// be read, or that has no entries or an incomplete one, is an error, so a typo
+// cannot disable authentication or lock out one holder without a word. Errors
+// never quote what a source holds, because that may be a token.
+func (c Config) holderTokens() (map[string]string, error) {
+	if c.HolderTokensFile == "" && c.HolderTokensEnv == "" {
+		return c.HolderTokens, nil
+	}
+	out := make(map[string]string)
+	for k, v := range c.HolderTokens {
+		out[k] = v
+	}
+	if c.HolderTokensFile != "" {
+		b, err := os.ReadFile(c.HolderTokensFile)
+		if err != nil {
+			return nil, fmt.Errorf("holder_tokens_file: %w", err)
+		}
+		var fromFile map[string]string
+		if err := yaml.Unmarshal(b, &fromFile); err != nil {
+			return nil, fmt.Errorf("holder_tokens_file %s: not a YAML map of holder to token", c.HolderTokensFile)
+		}
+		if err := addHolderTokens(out, fromFile); err != nil {
+			return nil, fmt.Errorf("holder_tokens_file %s: %w", c.HolderTokensFile, err)
+		}
+	}
+	if c.HolderTokensEnv != "" {
+		fromEnv, err := parseHolderTokens(os.Getenv(c.HolderTokensEnv))
+		if err != nil {
+			return nil, fmt.Errorf("holder_tokens_env %s: %w", c.HolderTokensEnv, err)
+		}
+		if err := addHolderTokens(out, fromEnv); err != nil {
+			return nil, fmt.Errorf("holder_tokens_env %s: %w", c.HolderTokensEnv, err)
+		}
+	}
+	return out, nil
+}
+
+// addHolderTokens copies src into dst. No entries, an empty holder or an empty
+// token is an error.
+func addHolderTokens(dst, src map[string]string) error {
+	if len(src) == 0 {
+		return errors.New("no holder tokens")
+	}
+	for k, v := range src {
+		if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
+			return errors.New("an entry has an empty holder or token")
+		}
+		dst[k] = v
+	}
+	return nil
+}
+
+// parseHolderTokens reads holder tokens as a JSON object or as a
+// comma-separated holder:token list.
+func parseHolderTokens(s string) (map[string]string, error) {
+	s = strings.TrimSpace(s)
+	out := make(map[string]string)
+	if strings.HasPrefix(s, "{") {
+		if err := json.Unmarshal([]byte(s), &out); err != nil {
+			return nil, errors.New("not a JSON object of holder to token")
+		}
+		return out, nil
+	}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		holder, token, ok := strings.Cut(part, ":")
+		if !ok {
+			return nil, errors.New("an entry is not holder:token")
+		}
+		out[strings.TrimSpace(holder)] = strings.TrimSpace(token)
+	}
+	return out, nil
+}
+
 // AuthEnabled reports whether callers must present a token. It is false when
 // neither a shared token (from the file or its environment variable) nor holder
 // tokens are set, and the lease API is then open to anyone who can reach it.
+// A configured token file or variable counts: Build fails when it has no tokens.
 func (c Config) AuthEnabled() bool {
-	return c.sharedToken() != "" || len(c.HolderTokens) > 0
+	return c.sharedToken() != "" || len(c.HolderTokens) > 0 || c.HolderTokensFile != "" || c.HolderTokensEnv != ""
 }
 
 func (c Config) buildDecider() (decider.Decider, error) {
