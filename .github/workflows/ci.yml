@@ -1,12 +1,56 @@
+# What runs when (CONTRIBUTING.md says the same to contributors):
+#   a pull request that changes documentation only: none of the jobs below but "classify" and "gate"
+#   any other pull request, and every push to main:  test, test-windows, lint
+#   every night, by hand, and before a release:      those, and "fuzz"
+# "gate" runs every time and sums up a run.
 name: CI
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed for the test order, to run a night again. Today's date when empty.
+        required: false
+  workflow_call:
+    inputs:
+      long:
+        description: Run the nightly job too.
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.diff.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # The script is read from the base branch, so a change cannot decide for itself. No script there means code.
+      - name: Is this change documentation only?
+        id: diff
+        shell: bash
+        run: |
+          docs=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git show HEAD^1:scripts/ci-docs-only.sh > "$RUNNER_TEMP/docs-only.sh"; then
+            git rev-parse --verify --quiet HEAD^2 > /dev/null
+            docs=$(git diff --raw -z --no-renames HEAD^1 HEAD | bash "$RUNNER_TEMP/docs-only.sh")
+          fi
+          echo "docs-only=$docs" | tee -a "$GITHUB_OUTPUT"
+
+  # "test" and "lint" are required checks. A skipped job passes them, so they run whenever "classify" did not say
+  # that the change is documentation only, also when it failed.
   test:
+    needs: classify
+    if: ${{ always() && needs.classify.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -17,6 +61,8 @@ jobs:
       - run: go build ./...
       - name: Test commit sign-off checker
         run: bash tests/check-dco.sh
+      - name: Test the documentation-only classifier
+        run: bash tests/ci-docs-only_test.sh
       - name: Test the CI lease wrapper
         run: bash tests/quelor-run_test.sh
       - name: Test Python client against quelord
@@ -123,6 +169,8 @@ jobs:
       - run: go test -run xxx -bench . -benchtime 100x ./bench/
   # Kept as its own job so the required check name "test" stays the Linux run.
   test-windows:
+    needs: classify
+    if: ${{ always() && needs.classify.outputs.docs-only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -134,6 +182,8 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
   lint:
+    needs: classify
+    if: ${{ always() && needs.classify.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -143,3 +193,51 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+
+  # Too slow for every pull request: the tests in a shuffled order, and the fuzzer on inputs of its own making. Go
+  # has no seed for the fuzzer, so a failing input is printed instead.
+  fuzz:
+    if: ${{ inputs.long == true || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Tests in a shuffled order
+        env:
+          SEED: ${{ inputs.seed }}
+        run: |
+          seed=${SEED:-$(date -u +%Y%m%d)}
+          [[ $seed =~ ^[0-9]{1,18}$ ]]
+          echo "To run this again: go test -race -count=1 -shuffle=$seed ./..." | tee -a "$GITHUB_STEP_SUMMARY"
+          go test -race -count=1 -shuffle="$seed" ./...
+      - name: Fuzz the MCP proxy
+        run: |
+          go test -run '^$' -fuzz '^FuzzNoUngatedToolsCall$' -fuzztime 5m ./pkg/mcpproxy/ && exit 0
+          echo "The input that failed:"
+          cat pkg/mcpproxy/testdata/fuzz/FuzzNoUngatedToolsCall/* || true
+          exit 1
+
+  # Fails when a job failed or was cancelled, and when a job was skipped that this kind of run needs.
+  gate:
+    needs: [classify, test, test-windows, lint, fuzz]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job that had to run passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          DOCS_ONLY: ${{ needs.classify.outputs.docs-only }}
+          LONG: ${{ inputs.long == true || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e --arg docs "$DOCS_ONLY" --arg long "$LONG" '
+            ((if $docs == "true" then ["test", "test-windows", "lint"] else [] end)
+              + (if $long == "true" then [] else ["fuzz"] end)) as $skip
+            | to_entries
+            | all(.value.result == (if .key as $job | $skip | index($job) then "skipped" else "success" end))' <<< "$NEEDS"
